@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="ブラウザだけで使える、シンプルな3列Kanbanボード">
+  <title>Local Kanban</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#board">ボードへ移動</a>
+
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">K</span>
+      <div>
+        <h1>Local Kanban</h1>
+        <p>付箋を、3つの箱へ。</p>
+      </div>
+    </div>
+
+    <nav class="toolbar" aria-label="ボードの操作">
+      <button class="toolbar-button" id="trash-button" type="button">
+        <span aria-hidden="true">♲</span>
+        <span>ごみ箱</span>
+        <span class="count-badge" id="trash-count" hidden>0</span>
+      </button>
+      <button class="toolbar-button" id="backup-button" type="button">
+        <span aria-hidden="true">↓</span><span>バックアップ</span>
+      </button>
+      <button class="toolbar-button" id="restore-button" type="button">
+        <span aria-hidden="true">↑</span><span>復元</span>
+      </button>
+      <button class="toolbar-button icon-button" id="theme-button" type="button" aria-label="ダークモードに切り替える" title="テーマを切り替える">
+        <span id="theme-icon" aria-hidden="true">☾</span>
+      </button>
+      <details class="more-menu">
+        <summary class="toolbar-button icon-button" aria-label="その他の操作" title="その他の操作">•••</summary>
+        <div class="more-menu-panel">
+          <button id="trash-all-button" type="button">すべてごみ箱へ</button>
+        </div>
+      </details>
+    </nav>
+  </header>
+
+  <div class="storage-warning" id="storage-warning" role="alert" hidden>
+    <strong>ブラウザに保存できません。</strong>
+    <span>この画面を閉じる前にバックアップしてください。</span>
+  </div>
+
+  <main id="board" class="board-shell">
+    <div class="board" aria-label="Kanbanボード">
+      <section class="lane lane-todo" data-status="todo" aria-labelledby="todo-title">
+        <header class="lane-header">
+          <div>
+            <span class="lane-dot" aria-hidden="true"></span>
+            <h2 id="todo-title">ToDo</h2>
+          </div>
+          <span class="lane-count" data-count="todo" aria-label="0件">0</span>
+        </header>
+        <div class="card-list" data-list="todo" role="list"></div>
+        <button class="add-card-button" data-add="todo" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
+      </section>
+
+      <section class="lane lane-doing" data-status="doing" aria-labelledby="doing-title">
+        <header class="lane-header">
+          <div>
+            <span class="lane-dot" aria-hidden="true"></span>
+            <h2 id="doing-title">Doing</h2>
+          </div>
+          <span class="lane-count" data-count="doing" aria-label="0件">0</span>
+        </header>
+        <div class="card-list" data-list="doing" role="list"></div>
+        <button class="add-card-button" data-add="doing" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
+      </section>
+
+      <section class="lane lane-done" data-status="done" aria-labelledby="done-title">
+        <header class="lane-header">
+          <div>
+            <span class="lane-dot" aria-hidden="true"></span>
+            <h2 id="done-title">Done</h2>
+          </div>
+          <span class="lane-count" data-count="done" aria-label="0件">0</span>
+        </header>
+        <div class="card-list" data-list="done" role="list"></div>
+        <button class="add-card-button" data-add="done" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
+      </section>
+    </div>
+  </main>
+
+  <footer class="app-footer">
+    <span><span class="privacy-dot" aria-hidden="true"></span>データはこのブラウザ内だけに保存されます</span>
+  </footer>
+
+  <input id="restore-input" type="file" accept="application/json,.json" hidden>
+
+  <template id="card-template">
+    <article class="card" draggable="true" role="listitem" tabindex="0">
+      <span class="drag-handle" aria-hidden="true">⠿</span>
+      <span class="card-title"></span>
+      <button class="card-delete" type="button" aria-label="カードをごみ箱へ移動" title="ごみ箱へ移動">×</button>
+    </article>
+  </template>
+
+  <dialog class="dialog card-dialog" id="card-dialog" aria-labelledby="card-dialog-title">
+    <form class="dialog-surface" id="card-form" novalidate>
+      <header class="dialog-header">
+        <div>
+          <p class="eyebrow">CARD</p>
+          <h2 id="card-dialog-title">カードを編集</h2>
+        </div>
+        <button class="dialog-close" id="card-close-button" type="button" aria-label="変更を確定して閉じる">×</button>
+      </header>
+
+      <label class="field-label" for="card-title-input">タイトル</label>
+      <input id="card-title-input" class="title-input" type="text" maxlength="200" autocomplete="off" required>
+      <p class="field-error" id="title-error" role="alert" hidden>タイトルを入力してください。</p>
+
+      <label class="field-label" for="card-description-input">説明 <span>任意</span></label>
+      <textarea id="card-description-input" rows="8" maxlength="10000" placeholder="詳しい内容やメモを入力"></textarea>
+
+      <fieldset class="move-fieldset">
+        <legend>列を移動</legend>
+        <div class="move-buttons">
+          <button data-move="todo" type="button">ToDoへ</button>
+          <button data-move="doing" type="button">Doingへ</button>
+          <button data-move="done" type="button">Doneへ</button>
+        </div>
+      </fieldset>
+
+      <p class="dialog-hint"><kbd>Esc</kbd> で変更を取り消す · <kbd>Ctrl</kbd>＋<kbd>Enter</kbd> で確定</p>
+    </form>
+  </dialog>
+
+  <dialog class="dialog trash-dialog" id="trash-dialog" aria-labelledby="trash-dialog-title">
+    <div class="dialog-surface">
+      <header class="dialog-header">
+        <div>
+          <p class="eyebrow">TRASH</p>
+          <h2 id="trash-dialog-title">ごみ箱</h2>
+        </div>
+        <button class="dialog-close" data-dialog-close="trash-dialog" type="button" aria-label="ごみ箱を閉じる">×</button>
+      </header>
+      <div class="trash-list" id="trash-list"></div>
+      <div class="trash-footer">
+        <p>カードは自動では削除されません。</p>
+        <button class="danger-button" id="empty-trash-button" type="button">ごみ箱を空にする</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="dialog confirm-dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+    <div class="dialog-surface">
+      <p class="eyebrow">CONFIRM</p>
+      <h2 id="confirm-title">確認</h2>
+      <p id="confirm-message"></p>
+      <div class="confirm-actions">
+        <button class="secondary-button" id="confirm-cancel" type="button">キャンセル</button>
+        <button class="danger-button" id="confirm-ok" type="button">実行する</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
