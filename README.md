@@ -27,7 +27,7 @@ node --check .\app.js
 
 ## GitHub Pages
 
-`main` ブランチへpushすると、`.github/workflows/deploy-pages.yml` がアプリ本体をGitHub Pagesへ公開します。手動実行にも対応しています。
+`main` ブランチ上のアプリ本体またはworkflowが変更されると、`.github/workflows/deploy-pages.yml` がGitHub Pagesへ公開します。ドキュメントだけの変更では実行されず、必要な場合は手動実行できます。
 
 初回のみ、GitHubリポジトリの `Settings` → `Pages` → `Build and deployment` → `Source` で `GitHub Actions` を選択してください。
 
