@@ -23,9 +23,9 @@
     trashButton: document.getElementById("trash-button"),
     trashCount: document.getElementById("trash-count"),
     trashAllButton: document.getElementById("trash-all-button"),
-    backupButton: document.getElementById("backup-button"),
-    restoreButton: document.getElementById("restore-button"),
-    restoreInput: document.getElementById("restore-input"),
+    exportButton: document.getElementById("export-button"),
+    importButton: document.getElementById("import-button"),
+    importInput: document.getElementById("import-input"),
     themeButton: document.getElementById("theme-button"),
     themeIcon: document.getElementById("theme-icon"),
     cardTemplate: document.getElementById("card-template"),
@@ -107,10 +107,10 @@
       throw new Error("データのバージョンがありません。");
     }
     if (input.version > DATA_VERSION) {
-      throw new Error("このアプリより新しい形式のバックアップです。");
+      throw new Error("このアプリより新しい形式のJSONファイルです。");
     }
     if (input.version < 1) {
-      throw new Error("対応していない古い形式のバックアップです。");
+      throw new Error("対応していない古い形式のJSONファイルです。");
     }
     if (!Array.isArray(input.cards)) {
       throw new Error("カードの一覧が正しくありません。");
@@ -165,7 +165,7 @@
   function loadState() {
     storageAvailable = testStorage();
     if (!storageAvailable) {
-      showStorageWarning("この画面を閉じる前にバックアップしてください。");
+      showStorageWarning("この画面を閉じる前にエクスポートしてください。");
       return;
     }
     try {
@@ -174,7 +174,7 @@
         state = validateData(JSON.parse(saved));
       }
     } catch (error) {
-      showStorageWarning("保存データを読み込めませんでした。復元機能からバックアップを読み込んでください。");
+      showStorageWarning("保存データを読み込めませんでした。インポートから保管済みのJSONファイルを読み込んでください。");
       storageAvailable = false;
     }
   }
@@ -189,7 +189,7 @@
       return true;
     } catch (error) {
       storageAvailable = false;
-      showStorageWarning("保存に失敗しました。この画面を閉じる前にバックアップしてください。");
+      showStorageWarning("保存に失敗しました。この画面を閉じる前にエクスポートしてください。");
       return false;
     }
   }
@@ -640,7 +640,7 @@
     render();
   }
 
-  function backup() {
+  function exportBoard() {
     normalizeOrders(state.cards);
     var content = JSON.stringify(state, null, 2);
     var blob = new Blob([content], { type: "application/json;charset=utf-8" });
@@ -654,33 +654,65 @@
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    toast("バックアップを書き出しました");
+    toast("エクスポートしました");
   }
 
-  async function restoreFromFile(file) {
+  function mergeData(current, incoming) {
+    var cards = current.cards.map(function (card) { return Object.assign({}, card); });
+    normalizeOrders(cards);
+    var knownIds = new Set(cards.map(function (card) { return card.id; }));
+    var nextOrders = {};
+    STATUSES.forEach(function (status) {
+      nextOrders[status] = cards.filter(function (card) {
+        return card.status === status && card.deletedAt === null;
+      }).length;
+    });
+    var added = 0;
+    var skipped = 0;
+    incoming.cards.slice().sort(function (a, b) { return a.order - b.order; }).forEach(function (source) {
+      if (knownIds.has(source.id)) {
+        skipped++;
+        return;
+      }
+      var card = Object.assign({}, source);
+      if (card.deletedAt === null) card.order = nextOrders[card.status]++;
+      cards.push(card);
+      knownIds.add(card.id);
+      added++;
+    });
+    return { data: { version: DATA_VERSION, cards: cards }, added: added, skipped: skipped };
+  }
+
+  async function importFromFile(file) {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
       toast("ファイルが大きすぎます");
       return;
     }
     try {
-      var restored = validateData(JSON.parse(await file.text()));
+      var incoming = validateData(JSON.parse(await file.text()));
+      var merged = mergeData(state, incoming);
+      if (!merged.added) {
+        toast("追加するカードはありません（重複 " + merged.skipped + "件）");
+        return;
+      }
       var accepted = await askConfirm(
-        "バックアップを復元しますか？",
-        "現在のボードとごみ箱の内容は、読み込んだデータで置き換わります。",
-        "復元する"
+        "カードをインポートしますか？",
+        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップし、現在の内容を保持します。",
+        "インポートする"
       );
       if (!accepted) return;
-      state = restored;
+      merged = mergeData(state, incoming);
+      state = merged.data;
       if (!storageAvailable && testStorage()) {
         storageAvailable = true;
         elements.storageWarning.hidden = true;
       }
       saveState();
       render();
-      toast("バックアップを復元しました");
+      toast(merged.added + "件をインポートしました（重複 " + merged.skipped + "件をスキップ）");
     } catch (error) {
-      toast(error instanceof Error ? error.message : "バックアップを読み込めませんでした");
+      toast(error instanceof Error ? error.message : "JSONファイルを読み込めませんでした");
     }
   }
 
@@ -797,11 +829,11 @@
     resolveConfirm(false);
   });
 
-  elements.backupButton.addEventListener("click", backup);
-  elements.restoreButton.addEventListener("click", function () { elements.restoreInput.click(); });
-  elements.restoreInput.addEventListener("change", async function () {
-    await restoreFromFile(elements.restoreInput.files[0]);
-    elements.restoreInput.value = "";
+  elements.exportButton.addEventListener("click", exportBoard);
+  elements.importButton.addEventListener("click", function () { elements.importInput.click(); });
+  elements.importInput.addEventListener("change", async function () {
+    await importFromFile(elements.importInput.files[0]);
+    elements.importInput.value = "";
   });
 
   elements.themeButton.addEventListener("click", function () {

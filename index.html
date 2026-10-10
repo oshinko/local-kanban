@@ -27,11 +27,11 @@
         <span>ごみ箱</span>
         <span class="count-badge" id="trash-count" hidden>0</span>
       </button>
-      <button class="toolbar-button" id="backup-button" type="button">
-        <span aria-hidden="true">↓</span><span>バックアップ</span>
+      <button class="toolbar-button" id="export-button" type="button">
+        <span aria-hidden="true">↓</span><span>エクスポート</span>
       </button>
-      <button class="toolbar-button" id="restore-button" type="button">
-        <span aria-hidden="true">↑</span><span>復元</span>
+      <button class="toolbar-button" id="import-button" type="button">
+        <span aria-hidden="true">↑</span><span>インポート</span>
       </button>
       <button class="toolbar-button icon-button" id="theme-button" type="button" aria-label="ダークモードに切り替える" title="テーマを切り替える">
         <span id="theme-icon" aria-hidden="true">☾</span>
@@ -47,7 +47,7 @@
 
   <div class="storage-warning" id="storage-warning" role="alert" hidden>
     <strong>ブラウザに保存できません。</strong>
-    <span>この画面を閉じる前にバックアップしてください。</span>
+    <span>この画面を閉じる前にエクスポートしてください。</span>
   </div>
 
   <main id="board" class="board-shell">
@@ -94,7 +94,7 @@
     <span><span class="privacy-dot" aria-hidden="true"></span>データはこのブラウザ内だけに保存されます</span>
   </footer>
 
-  <input id="restore-input" type="file" accept="application/json,.json" hidden>
+  <input id="import-input" type="file" accept="application/json,.json" hidden>
 
   <template id="card-template">
     <article class="card" draggable="true" role="listitem" tabindex="0">
