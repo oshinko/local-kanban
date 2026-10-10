@@ -598,6 +598,21 @@ summary:focus-visible,
   cursor: pointer;
 }
 
+.dialog-close::before,
+.card-delete::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background:
+    linear-gradient(45deg, transparent 42%, currentColor 42% 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, currentColor 42% 58%, transparent 58%);
+}
+
+.card-delete::before {
+  width: 8px;
+  height: 8px;
+}
+
 .field-label {
   display: flex;
   align-items: baseline;
