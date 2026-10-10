@@ -468,6 +468,44 @@
     });
   }
 
+  function installBackdropDismiss(dialog, onDismiss) {
+    var pointerId = null;
+    var pressedOutside = false;
+    var releasedOutside = false;
+
+    function isOutside(event) {
+      var bounds = dialog.querySelector(".dialog-surface").getBoundingClientRect();
+      return event.target === dialog && (
+        event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom
+      );
+    }
+
+    function reset() {
+      pointerId = null;
+      pressedOutside = false;
+      releasedOutside = false;
+    }
+
+    dialog.addEventListener("pointerdown", function (event) {
+      reset();
+      if (!event.isPrimary || event.button !== 0) return;
+      pointerId = event.pointerId;
+      pressedOutside = isOutside(event);
+    });
+    dialog.addEventListener("pointerup", function (event) {
+      if (event.pointerId !== pointerId) return;
+      releasedOutside = isOutside(event);
+    });
+    dialog.addEventListener("click", function (event) {
+      var shouldDismiss = pressedOutside && releasedOutside && isOutside(event);
+      reset();
+      if (shouldDismiss) onDismiss();
+    });
+    dialog.addEventListener("pointercancel", reset);
+    dialog.addEventListener("close", reset);
+  }
+
   function askConfirm(title, message, actionLabel) {
     elements.confirmTitle.textContent = title;
     elements.confirmMessage.textContent = message;
@@ -705,9 +743,7 @@
     event.preventDefault();
     cancelCardEditor();
   });
-  elements.cardDialog.addEventListener("click", function (event) {
-    if (event.target === elements.cardDialog) commitCardEditor();
-  });
+  installBackdropDismiss(elements.cardDialog, commitCardEditor);
   elements.cardDialog.addEventListener("keydown", function (event) {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
@@ -725,8 +761,8 @@
   document.querySelectorAll("[data-dialog-close]").forEach(function (button) {
     button.addEventListener("click", function () { document.getElementById(button.dataset.dialogClose).close(); });
   });
-  elements.trashDialog.addEventListener("click", function (event) {
-    if (event.target === elements.trashDialog) elements.trashDialog.close();
+  installBackdropDismiss(elements.trashDialog, function () {
+    elements.trashDialog.close();
   });
 
   elements.emptyTrashButton.addEventListener("click", async function () {
