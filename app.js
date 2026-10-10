@@ -34,6 +34,8 @@
     cardCloseButton: document.getElementById("card-close-button"),
     cardTitleInput: document.getElementById("card-title-input"),
     cardDescriptionInput: document.getElementById("card-description-input"),
+    cardInfo: document.getElementById("card-info"),
+    cardIdInput: document.getElementById("card-id-input"),
     titleError: document.getElementById("title-error"),
     trashDialog: document.getElementById("trash-dialog"),
     trashList: document.getElementById("trash-list"),
@@ -334,6 +336,8 @@
     originalDraft = { title: card.title, description: card.description };
     elements.cardTitleInput.value = card.title;
     elements.cardDescriptionInput.value = card.description;
+    elements.cardIdInput.value = card.id;
+    elements.cardInfo.open = false;
     clearTitleError();
     document.querySelectorAll("[data-move]").forEach(function (button) {
       var isCurrent = button.dataset.move === card.status;
@@ -443,6 +447,19 @@
       meta.className = "trash-item-meta";
       meta.textContent = formatDate(card.deletedAt) + " に削除 · " + STATUS_LABELS[card.status];
       content.append(title, meta);
+
+      var info = document.createElement("details");
+      info.className = "card-info";
+      var summary = document.createElement("summary");
+      summary.textContent = "カード情報";
+      var idInput = document.createElement("input");
+      idInput.className = "card-id";
+      idInput.type = "text";
+      idInput.readOnly = true;
+      idInput.setAttribute("aria-label", "カードID");
+      idInput.value = card.id;
+      info.append(summary, idInput);
+      content.appendChild(info);
 
       var actions = document.createElement("div");
       actions.className = "trash-item-actions";

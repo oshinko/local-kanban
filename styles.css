@@ -684,6 +684,34 @@ textarea {
   cursor: default;
 }
 
+.card-info {
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.card-info summary {
+  padding: 7px 0;
+  color: var(--ink-soft);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.card-id {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  color: var(--ink-soft);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.trash-item .card-info {
+  margin-top: 4px;
+}
+
 .dialog-hint {
   margin: 24px 0 0;
   color: var(--ink-soft);
