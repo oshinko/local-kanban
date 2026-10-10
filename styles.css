@@ -388,6 +388,7 @@ summary:focus-visible,
 }
 
 .drag-handle {
+  align-self: center;
   padding-top: 1px;
   color: var(--line-strong);
   font-size: 17px;
@@ -408,6 +409,7 @@ summary:focus-visible,
 }
 
 .card-title {
+  align-self: center;
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: 14px;
