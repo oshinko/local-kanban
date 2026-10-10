@@ -250,9 +250,9 @@ GTM（Google Tag Manager）による外部通信・アクセス解析は例外�
 
 アプリはHTML、CSS、JavaScriptとブラウザ標準APIだけで完結する。外部リソースの読み込みはGTMとその配信タグに限り例外とし、読み込みに失敗してもカード操作に影響しない。
 
-- GTMはHTTP/HTTPSでのみ読み込み、公開ホスト名は固定しない
-- `file://`、`localhost`（サブドメイン・末尾のドットを含む）、IPv4ループバック（`127.0.0.0/8`）、IPv6ループバック（`::1`）ではGTMを初期化・読み込みしない
-- JavaScript無効時のGTM用iframeは設置しない（ローカル環境でも通信することを避けるため）
+- GTMのスクリプトはHTTP/HTTPSでのみ読み込み、公開ホスト名は固定しない
+- JavaScript有効時、`file://`、`localhost`（サブドメイン・末尾のドットを含む）、IPv4ループバック（`127.0.0.0/8`）、IPv6ループバック（`::1`）ではGTMを初期化・読み込みしない
+- JavaScript無効時はGTM用の `noscript` iframeを読み込む。この場合はローカル環境も除外されない
 
 - `index.html` を `file://` で直接開いて利用できる構成にする
 - `file://` で制約を受けやすいES Modulesや `fetch()` は使用しない
