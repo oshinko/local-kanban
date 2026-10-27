@@ -3,6 +3,8 @@
 
   var STORAGE_KEY = "simple-kanban:data";
   var THEME_KEY = "simple-kanban:theme";
+  var BOARD_LOCK = "simple-kanban:board";
+  var BACKUP_SIGNAL = "simple-kanban:backup-signal";
   var DATA_VERSION = 1;
   var STATUSES = ["todo", "doing", "done"];
   var STATUS_LABELS = { todo: "ToDo", doing: "Doing", done: "Done" };
@@ -17,6 +19,18 @@
   var activeAddFinisher = null;
   var touchDrag = null;
   var suppressClickId = null;
+  var hasStoredState = false;
+  var storageDamaged = false;
+  var editorSaving = false;
+  var backupSupported = false;
+  var backupRecord = null;
+  var backupRunning = false;
+  var backupTimer = null;
+  var backupBusy = false;
+  var backupConnectResolver = null;
+  var backupCandidate = null;
+  var backupMessage = "確認中";
+  var locksUsable = Boolean(navigator.locks && typeof navigator.locks.request === "function");
 
   var elements = {
     storageWarning: document.getElementById("storage-warning"),
@@ -37,6 +51,17 @@
     cardInfo: document.getElementById("card-info"),
     cardIdInput: document.getElementById("card-id-input"),
     titleError: document.getElementById("title-error"),
+    cardConflict: document.getElementById("card-conflict"),
+    cardConflictLatest: document.getElementById("card-conflict-latest"),
+    cardConflictReload: document.getElementById("card-conflict-reload"),
+    backupStatus: document.getElementById("backup-status"),
+    backupDetail: document.getElementById("backup-detail"),
+    backupDialog: document.getElementById("backup-dialog"),
+    backupSettingsButton: document.getElementById("backup-settings-button"),
+    backupAction: document.getElementById("backup-action"),
+    backupConnectDialog: document.getElementById("backup-connect-dialog"),
+    backupConnectMessage: document.getElementById("backup-connect-message"),
+    backupConnectImport: document.getElementById("backup-connect-import"),
     trashDialog: document.getElementById("trash-dialog"),
     trashList: document.getElementById("trash-list"),
     emptyTrashButton: document.getElementById("empty-trash-button"),
@@ -174,10 +199,12 @@
       var saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved) {
         state = validateData(JSON.parse(saved));
+        hasStoredState = true;
       }
     } catch (error) {
       showStorageWarning("保存データを読み込めませんでした。インポートから保管済みのJSONファイルを読み込んでください。");
       storageAvailable = false;
+      storageDamaged = true;
     }
   }
 
@@ -188,11 +215,97 @@
     }
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      hasStoredState = true;
       return true;
     } catch (error) {
       storageAvailable = false;
       showStorageWarning("保存に失敗しました。この画面を閉じる前にエクスポートしてください。");
       return false;
+    }
+  }
+
+  async function withBoardLock(action, requireLock) {
+    if (!locksUsable) {
+      if (requireLock) throw new Error("排他制御を利用できません。");
+      return action();
+    }
+    var entered = false;
+    try {
+      return await navigator.locks.request(BOARD_LOCK, { mode: "exclusive" }, function () {
+        entered = true;
+        return action();
+      });
+    } catch (error) {
+      if (entered) throw error;
+      locksUsable = false;
+      stopLocalBackup("排他制御を利用できません。手動エクスポートを利用してください");
+      backupSupported = false;
+      if (requireLock) throw error;
+      return action();
+    }
+  }
+
+  function readLatestState(allowRecovery) {
+    if (storageDamaged && !allowRecovery) throw new Error("保存データが不正です。インポートで復旧してください。");
+    if (!storageAvailable) {
+      if (!allowRecovery) return;
+      storageAvailable = testStorage();
+    }
+    if (!storageAvailable) return;
+    var saved = window.localStorage.getItem(STORAGE_KEY);
+    if (!saved && hasStoredState && !allowRecovery) {
+      throw new Error("保存データが消失しました。バックアップを停止します。インポートで復旧してください。");
+    }
+    if (saved) {
+      try {
+        state = validateData(JSON.parse(saved));
+        hasStoredState = true;
+      } catch (error) {
+        storageDamaged = true;
+        if (!allowRecovery) throw new Error("保存データが不正です。インポートで復旧してください。");
+      }
+    }
+  }
+
+  async function updateBoard(change, allowRecovery) {
+    var loaded = false;
+    try {
+      await withBoardLock(function () {
+        readLatestState(allowRecovery);
+        loaded = true;
+        var previous = JSON.stringify(state);
+        try {
+          change();
+          if (storageAvailable && !saveState()) throw new Error("ブラウザへの保存に失敗しました。変更は確定していません。");
+          if (storageAvailable) {
+            storageDamaged = false;
+            elements.storageWarning.hidden = true;
+          }
+        } catch (error) {
+          state = JSON.parse(previous);
+          throw error;
+        }
+      });
+      render();
+      scheduleBackup();
+      return true;
+    } catch (error) {
+      if (!loaded || !storageAvailable) await stopBackup("停止: " + error.message);
+      toast(error.message);
+      render();
+      return false;
+    }
+  }
+
+  async function refreshBoard() {
+    try {
+      await withBoardLock(function () { readLatestState(false); });
+      if (!draggedId && !touchDrag) render();
+      if (activeCardId && JSON.stringify(findCard(activeCardId)) !== originalDraft.snapshot) showCardConflict();
+      scheduleBackup();
+    } catch (error) {
+      await stopBackup("停止: " + error.message);
+      showStorageWarning(error.message);
     }
   }
 
@@ -252,15 +365,20 @@
   }
 
   function render() {
+    var focusedAdd = document.activeElement && document.activeElement.closest(".inline-add");
+    var focusedInput = focusedAdd ? focusedAdd.querySelector("input") : null;
     STATUSES.forEach(function (status) {
       var list = document.querySelector('[data-list="' + status + '"]');
+      var addForms = Array.from(list.querySelectorAll(".inline-add"));
       var cards = activeCards(status);
       list.replaceChildren();
       cards.forEach(function (card) { list.appendChild(createCardNode(card)); });
+      addForms.forEach(function (form) { list.appendChild(form); });
       var count = document.querySelector('[data-count="' + status + '"]');
       count.textContent = String(cards.length);
       count.setAttribute("aria-label", cards.length + "件");
     });
+    if (focusedInput) focusedInput.focus();
 
     var trashLength = trashedCards().length;
     elements.trashCount.textContent = String(trashLength);
@@ -282,14 +400,16 @@
     var input = form.querySelector("input");
     var finished = false;
 
-    function finish(shouldCreate) {
+    async function finish(shouldCreate) {
       if (finished) return;
       if (activeAddFinisher === finish) activeAddFinisher = null;
       var title = input.value.trim();
       if (shouldCreate && title) {
         finished = true;
+        input.readOnly = true;
+        form.querySelectorAll("button").forEach(function (button) { button.disabled = true; });
         var timestamp = now();
-        state.cards.push({
+        var added = await updateBoard(function () { state.cards.push({
           id: makeId(),
           title: title,
           description: "",
@@ -298,10 +418,17 @@
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null
-        });
-        saveState();
-        render();
-        toast("カードを追加しました");
+        }); });
+        if (added) {
+          form.remove();
+          toast("カードを追加しました");
+        } else {
+          finished = false;
+          activeAddFinisher = finish;
+          input.readOnly = false;
+          form.querySelectorAll("button").forEach(function (button) { button.disabled = false; });
+          input.focus();
+        }
       } else {
         finished = true;
         form.remove();
@@ -333,7 +460,8 @@
     var card = findCard(id);
     if (!card || card.deletedAt !== null) return;
     activeCardId = id;
-    originalDraft = { title: card.title, description: card.description };
+    originalDraft = { title: card.title, description: card.description, snapshot: JSON.stringify(card) };
+    elements.cardConflict.hidden = true;
     elements.cardTitleInput.value = card.title;
     elements.cardDescriptionInput.value = card.description;
     elements.cardIdInput.value = card.id;
@@ -354,9 +482,17 @@
     elements.cardTitleInput.removeAttribute("aria-invalid");
   }
 
-  function commitCardEditor(destination) {
-    var card = findCard(activeCardId);
-    if (!card) return false;
+  function showCardConflict() {
+    var latest = findCard(activeCardId);
+    elements.cardConflict.hidden = false;
+    elements.cardConflictLatest.textContent = latest && latest.deletedAt === null
+      ? "最新のタイトル: " + latest.title + "\n最新の説明:\n" + latest.description + "\n列: " + STATUS_LABELS[latest.status]
+      : "このカードは削除済みです。入力内容は必要に応じてコピーして保管してください。";
+    elements.cardConflictReload.disabled = !latest || latest.deletedAt !== null;
+  }
+
+  async function commitCardEditor(destination) {
+    if (editorSaving || !activeCardId) return false;
     var title = elements.cardTitleInput.value.trim();
     if (!title) {
       elements.titleError.hidden = false;
@@ -364,16 +500,30 @@
       elements.cardTitleInput.focus();
       return false;
     }
-    var changed = title !== card.title || elements.cardDescriptionInput.value !== card.description;
-    card.title = title;
-    card.description = elements.cardDescriptionInput.value;
-    if (destination && destination !== card.status) {
-      card.status = destination;
-      card.order = activeCards(destination).length;
-      changed = true;
-    }
-    if (changed) card.updatedAt = now();
-    saveState();
+    var description = elements.cardDescriptionInput.value;
+    editorSaving = true;
+    elements.cardTitleInput.readOnly = true;
+    elements.cardDescriptionInput.readOnly = true;
+    var committed = await updateBoard(function () {
+      var card = findCard(activeCardId);
+      if (!card || card.deletedAt !== null || JSON.stringify(card) !== originalDraft.snapshot) {
+        showCardConflict();
+        throw new Error("別タブの変更と競合しました。入力を保持しています。");
+      }
+      var changed = title !== card.title || description !== card.description;
+      card.title = title;
+      card.description = description;
+      if (destination && destination !== card.status) {
+        card.status = destination;
+        card.order = activeCards(destination).length;
+        changed = true;
+      }
+      if (changed) card.updatedAt = now();
+    });
+    editorSaving = false;
+    elements.cardTitleInput.readOnly = false;
+    elements.cardDescriptionInput.readOnly = false;
+    if (!committed) return false;
     elements.cardDialog.close();
     activeCardId = null;
     originalDraft = null;
@@ -383,6 +533,7 @@
   }
 
   function cancelCardEditor() {
+    if (editorSaving) return;
     if (activeCardId && originalDraft) {
       elements.cardTitleInput.value = originalDraft.title;
       elements.cardDescriptionInput.value = originalDraft.description;
@@ -392,26 +543,23 @@
     originalDraft = null;
   }
 
-  function moveToTrash(id) {
-    var card = findCard(id);
-    if (!card || card.deletedAt !== null) return;
-    card.deletedAt = now();
-    card.updatedAt = card.deletedAt;
-    saveState();
-    render();
-    toast("カードをごみ箱へ移動しました");
+  async function moveToTrash(id) {
+    if (await updateBoard(function () {
+      var card = findCard(id);
+      if (!card || card.deletedAt !== null) throw new Error("カードは既に削除されています。");
+      card.deletedAt = now();
+      card.updatedAt = card.deletedAt;
+    })) toast("カードをごみ箱へ移動しました");
   }
 
-  function restoreCard(id) {
-    var card = findCard(id);
-    if (!card || card.deletedAt === null) return;
-    card.deletedAt = null;
-    card.order = activeCards(card.status).length;
-    card.updatedAt = now();
-    saveState();
-    render();
-    renderTrash();
-    toast("「" + STATUS_LABELS[card.status] + "」へ復元しました");
+  async function restoreCard(id) {
+    if (await updateBoard(function () {
+      var card = findCard(id);
+      if (!card || card.deletedAt === null) throw new Error("カードは既に復元・削除されています。");
+      card.order = activeCards(card.status).length;
+      card.deletedAt = null;
+      card.updatedAt = now();
+    })) toast("カードを元の列へ復元しました");
   }
 
   function formatDate(value) {
@@ -473,11 +621,11 @@
       remove.addEventListener("click", async function () {
         var accepted = await askConfirm("カードを完全に削除しますか？", "この操作は取り消せません。", "完全に削除");
         if (!accepted) return;
-        state.cards = state.cards.filter(function (itemCard) { return itemCard.id !== card.id; });
-        saveState();
-        render();
-        renderTrash();
-        toast("カードを完全に削除しました");
+        if (await updateBoard(function () {
+          var latest = findCard(card.id);
+          if (latest && latest.deletedAt === null) throw new Error("このカードは別タブで復元されています。");
+          state.cards = state.cards.filter(function (itemCard) { return itemCard.id !== card.id; });
+        })) toast("カードを完全に削除しました");
       });
       actions.append(restore, remove);
       item.append(content, actions);
@@ -624,8 +772,7 @@
       if (suppressClickId === id) suppressClickId = null;
     }, 450);
     if (shouldCommit) {
-      syncStateFromBoard();
-      toast("カードを移動しました");
+      syncStateFromBoard(id);
     } else {
       render();
     }
@@ -640,24 +787,28 @@
     }, { offset: Number.NEGATIVE_INFINITY, element: null }).element;
   }
 
-  function syncStateFromBoard() {
-    var timestamp = now();
-    document.querySelectorAll(".card-list").forEach(function (list) {
-      var status = list.dataset.list;
-      Array.from(list.querySelectorAll(".card")).forEach(function (node, order) {
-        var card = findCard(node.dataset.id);
-        if (card && (card.status !== status || card.order !== order)) {
-          card.status = status;
-          card.order = order;
-          card.updatedAt = timestamp;
-        }
+  async function syncStateFromBoard(id) {
+    var node = Array.from(document.querySelectorAll(".card-list .card")).find(function (item) { return item.dataset.id === id; });
+    if (!node) return;
+    var destination = node.parentElement.dataset.list;
+    var beforeId = node.nextElementSibling && node.nextElementSibling.classList.contains("card") ? node.nextElementSibling.dataset.id : null;
+    if (await updateBoard(function () {
+      var card = findCard(id);
+      if (!card || card.deletedAt !== null) throw new Error("移動するカードは既に削除されています。");
+      var cards = activeCards(destination).filter(function (item) { return item.id !== id; });
+      var beforeIndex = cards.findIndex(function (item) { return item.id === beforeId; });
+      cards.splice(beforeIndex === -1 ? cards.length : beforeIndex, 0, card);
+      card.status = destination;
+      cards.forEach(function (item, order) {
+        if (item.order !== order || item.id === id) item.updatedAt = now();
+        item.order = order;
       });
-    });
-    saveState();
-    render();
+    })) toast("カードを移動しました");
   }
 
-  function exportBoard() {
+  async function exportBoard() {
+    try { await withBoardLock(function () { readLatestState(false); }); }
+    catch (error) { toast("最新データを取得できません。画面に保持したデータを書き出します。"); }
     normalizeOrders(state.cards);
     var content = JSON.stringify(state, null, 2);
     var blob = new Blob([content], { type: "application/json;charset=utf-8" });
@@ -708,28 +859,263 @@
     }
     try {
       var incoming = validateData(JSON.parse(await file.text()));
+      await withBoardLock(function () { readLatestState(true); });
+      render();
       var merged = mergeData(state, incoming);
-      if (!merged.added) {
+      if (!merged.added && storageAvailable && !storageDamaged && window.localStorage.getItem(STORAGE_KEY)) {
         toast("追加するカードはありません（重複 " + merged.skipped + "件）");
         return;
       }
       var accepted = await askConfirm(
         "カードをインポートしますか？",
-        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップし、現在の内容を保持します。",
-        "インポートする"
+        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップし、現在の内容を保持します。このファイルへの自動バックアップは開始しません。",
+        "取り込むだけ"
       );
       if (!accepted) return;
-      merged = mergeData(state, incoming);
-      state = merged.data;
-      if (!storageAvailable && testStorage()) {
-        storageAvailable = true;
-        elements.storageWarning.hidden = true;
-      }
-      saveState();
-      render();
-      toast(merged.added + "件をインポートしました（重複 " + merged.skipped + "件をスキップ）");
+      if (await updateBoard(function () {
+        merged = mergeData(state, incoming);
+        state = merged.data;
+      }, true)) toast(merged.added + "件を取り込みました。このファイルへの自動バックアップは開始していません。");
     } catch (error) {
       toast(error instanceof Error ? error.message : "JSONファイルを読み込めませんでした");
+    }
+  }
+
+  function backupStore(write, value) {
+    return new Promise(function (resolve, reject) {
+      var request = window.indexedDB.open("simple-kanban:backup", 1);
+      request.onupgradeneeded = function () { request.result.createObjectStore("settings"); };
+      request.onerror = function () { reject(request.error); };
+      request.onblocked = function () { setBackupStatus("設定の読み込みを他タブがブロックしています"); };
+      request.onsuccess = function () {
+        var db = request.result;
+        db.onversionchange = function () { db.close(); };
+        try {
+          var transaction = db.transaction("settings", write ? "readwrite" : "readonly");
+          var operation = write ? transaction.objectStore("settings").put(value, "backup") : transaction.objectStore("settings").get("backup");
+          transaction.oncomplete = function () { db.close(); resolve(operation.result); };
+          transaction.onabort = function () { db.close(); reject(transaction.error || new Error("バックアップ設定を保存できませんでした。")); };
+        } catch (error) {
+          db.close();
+          reject(error);
+        }
+      };
+    });
+  }
+
+  function setBackupStatus(message) {
+    backupMessage = message;
+    var text = (backupRunning ? "接続中" : backupRecord ? "停止中" : "未接続") + " · " + (backupRecord ? backupRecord.handle.name + " · " : "") + message;
+    elements.backupStatus.textContent = "自動バックアップ: " + text;
+    elements.backupStatus.title = elements.backupStatus.textContent;
+    elements.backupDetail.textContent = text;
+    elements.backupAction.textContent = backupRunning ? "自動バックアップを停止" : backupRecord ? "自動バックアップを開始" : "バックアップファイルを作成";
+    elements.backupAction.disabled = !backupSupported || backupBusy;
+    elements.importButton.disabled = backupBusy;
+  }
+
+  function stopLocalBackup(message) {
+    backupRunning = false;
+    window.clearTimeout(backupTimer);
+    backupTimer = null;
+    if (backupSupported) setBackupStatus(message);
+  }
+
+  function signalBackupChange() {
+    window.localStorage.setItem(BACKUP_SIGNAL, makeId());
+  }
+
+  async function stopBackup(message) {
+    var token = backupRecord && backupRecord.token;
+    stopLocalBackup(message);
+    if (!backupSupported || !backupRecord) return;
+    try {
+      await withBoardLock(async function () {
+        var current = await backupStore(false);
+        if (!current || current.token !== token) return;
+        backupRecord = { handle: current.handle, token: makeId(), enabled: false };
+        await backupStore(true, backupRecord);
+        signalBackupChange();
+      }, true);
+      setBackupStatus(message);
+    } catch (error) {
+      setBackupStatus(message + "（停止設定を保存できません: " + error.message + "）");
+    }
+  }
+
+  function scheduleBackup() {
+    if (!backupRunning) return;
+    window.clearTimeout(backupTimer);
+    setBackupStatus("保存待ち");
+    backupTimer = window.setTimeout(writeBackup, 1000);
+  }
+
+  async function writeBackup() {
+    backupTimer = null;
+    if (!backupRunning) return;
+    var token = backupRecord.token;
+    try {
+      await withBoardLock(async function () {
+        var current = await backupStore(false);
+        if (!backupRunning || !current || !current.enabled || current.token !== token) {
+          stopLocalBackup("停止: 別タブで設定が変更されました");
+          return;
+        }
+        if (!storageAvailable || storageDamaged || !window.localStorage.getItem(STORAGE_KEY)) throw new Error("ブラウザ内の保存データを確認できません。インポートで復旧してください。");
+        readLatestState(false);
+        if (await current.handle.queryPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限がありません。設定の「自動バックアップを開始」から許可してください。");
+        setBackupStatus("保存中");
+        var content = JSON.stringify(state, null, 2);
+        if (new Blob([content]).size > 10 * 1024 * 1024) throw new Error("バックアップが上限10MBを超えています。手動エクスポートで保管してください。");
+        var stream = await current.handle.createWritable();
+        try {
+          await stream.write(content);
+          await stream.close();
+        } catch (error) {
+          await stream.abort().catch(function () { /* The stream may already be closed. */ });
+          throw error;
+        }
+        setBackupStatus("保存済み " + new Date().toLocaleTimeString("ja-JP"));
+      }, true);
+    } catch (error) {
+      await stopBackup("失敗: " + error.message);
+    }
+  }
+
+  async function resolveBackupConnect(choice) {
+    if (!backupConnectResolver) return;
+    if (choice && choice !== "import-only") {
+      try {
+        if (await backupCandidate.requestPermission({ mode: "readwrite" }) !== "granted") {
+          toast("書き込み権限が許可されませんでした。開始していません。");
+          return;
+        }
+      } catch (error) { toast("権限を取得できません: " + error.message); return; }
+    }
+    if (!backupConnectResolver) return;
+    var resolve = backupConnectResolver;
+    backupConnectResolver = null;
+    backupCandidate = null;
+    elements.backupConnectDialog.close();
+    resolve(choice);
+  }
+
+  async function connectBackup(mode) {
+    if (backupBusy || !backupSupported) return;
+    backupBusy = true;
+    var connectingDestination = false;
+    if (mode !== "import") stopLocalBackup("保存先の確認中");
+    else setBackupStatus(backupMessage);
+    try {
+      // Pickers and permission prompts must start from the user's click.
+      var options = { types: [{ description: "Kanban JSON", accept: { "application/json": [".json"] } }] };
+      var handle;
+      var resumeToken = backupRecord && backupRecord.token;
+      if (mode === "new") handle = await window.showSaveFilePicker(Object.assign({ suggestedName: "kanban-backup.json" }, options));
+      else if (mode === "import") handle = (await window.showOpenFilePicker(options))[0];
+      else {
+        handle = backupRecord.handle;
+        if (await handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限が許可されませんでした。");
+      }
+      var expected = mode === "import" ? null : await backupStore(false);
+      if (mode === "resume" && (!expected || expected.token !== resumeToken)) throw new Error("別タブで保存先が変更されました。設定を確認してください。");
+      var file = await handle.getFile();
+      if (file.size > 10 * 1024 * 1024) throw new Error("ファイルが大きすぎます（上限10MB）。");
+      var content = await file.text();
+      var incoming = null;
+      var choice = "overwrite";
+      if (file.size > 0 || mode !== "new") {
+        var validationError = "";
+        try { incoming = validateData(JSON.parse(content)); } catch (error) { validationError = error.message; }
+        if (mode === "import" && validationError) throw new Error(validationError);
+        await withBoardLock(function () { readLatestState(true); });
+        var merged = incoming ? mergeData(state, incoming) : null;
+        document.getElementById("backup-connect-title").textContent = mode === "import" ? "インポートとファイル連携" : "既存ファイルの扱い";
+        elements.backupConnectMessage.textContent = handle.name + (validationError ? " はインポートできません: " + validationError : " から " + merged.added + "件を追加します（同じIDの" + merged.skipped + "件は現在のカードを優先）。");
+        document.getElementById("backup-connect-explanation").textContent = mode === "import"
+          ? "「取り込むだけ」は、このファイルを書き換えず、自動バックアップ先も変更しません。設定済みのバックアップがある場合は継続します。「取り込んで自動バックアップ」は、既存カードとごみ箱も含めた統合後のボード全体でこのファイルを書き換え、以後の変更も自動保存します。"
+          : "インポートでは新しいIDだけを統合します。同じIDは現在のカードを優先します。どちらの操作も、確認後に現在のボードでファイルを書き換え、自動バックアップを開始します。";
+        document.getElementById("backup-connect-import-only").hidden = mode !== "import";
+        document.getElementById("backup-connect-overwrite").hidden = mode === "import";
+        elements.backupConnectImport.textContent = mode === "import" ? "取り込んで、このファイルへ自動バックアップ" : "インポートして開始";
+        elements.backupConnectImport.disabled = !incoming;
+        backupCandidate = handle;
+        elements.backupConnectDialog.showModal();
+        document.getElementById("backup-connect-cancel").focus();
+        choice = await new Promise(function (resolve) { backupConnectResolver = resolve; });
+        if (!choice) { if (mode !== "import") setBackupStatus("このタブでは停止中"); return; }
+        if (choice === "import-only") {
+          if (await updateBoard(function () {
+            merged = mergeData(state, incoming);
+            state = merged.data;
+          }, true)) toast(merged.added + "件を取り込みました。バックアップ先は変更していません。");
+          return;
+        }
+      }
+      connectingDestination = true;
+      stopLocalBackup("接続の開始中");
+      if (mode === "import") expected = await backupStore(false);
+      var next = { handle: handle, token: makeId(), enabled: true };
+      await withBoardLock(async function () {
+        var current = await backupStore(false);
+        if ((current && current.token) !== (expected && expected.token)) throw new Error("別タブで保存先が変更されました。もう一度確認してください。");
+        if (await (await handle.getFile()).text() !== content) throw new Error("確認中にファイルが更新されました。もう一度確認してください。");
+        readLatestState(true);
+        if (!storageAvailable) throw new Error("ブラウザへの保存が利用できないため開始できません。");
+        var previous = state;
+        if (choice === "import") state = mergeData(state, incoming).data;
+        if (!saveState()) { state = previous; throw new Error("ブラウザへの保存に失敗しました。"); }
+        storageDamaged = false;
+        elements.storageWarning.hidden = true;
+        // Persist the destination before writing; a failed write stays visibly paused.
+        await backupStore(true, next);
+        backupRecord = next;
+        signalBackupChange();
+        backupRunning = true;
+      }, true);
+      render();
+      await writeBackup();
+    } catch (error) {
+      if (mode === "import" && !connectingDestination) {
+        if (error.name !== "AbortError") toast("インポートできません: " + error.message);
+      } else stopLocalBackup(error.name === "AbortError" ? "このタブでは停止中（選択をキャンセル）" : "開始できません: " + error.message);
+    } finally {
+      backupBusy = false;
+      setBackupStatus(backupMessage);
+      render();
+    }
+  }
+
+  async function initializeBackup() {
+    var settingsLoaded = false;
+    try {
+      backupSupported = Boolean(window.isSecureContext && window.showSaveFilePicker && window.showOpenFilePicker && locksUsable && window.indexedDB && testStorage());
+      if (!backupSupported) { setBackupStatus("この環境では利用できません（手動エクスポートは利用可能）"); return; }
+      await withBoardLock(async function () {
+        backupRecord = await backupStore(false);
+        settingsLoaded = true;
+        if (!backupRecord) { setBackupStatus("ファイルを作成するか、インポートから既存ファイルと連携できます"); return; }
+        if (!backupRecord.enabled) { setBackupStatus("停止しています。開始するとファイルの内容と権限を確認します"); return; }
+        if (!storageAvailable || storageDamaged || !window.localStorage.getItem(STORAGE_KEY)) {
+          throw new Error("保存データが消失・破損しています。既存のバックアップは書き換えず停止します。インポートで復旧してください。");
+        }
+        readLatestState(false);
+        if (await backupRecord.handle.queryPermission({ mode: "readwrite" }) !== "granted") {
+          setBackupStatus("書き込み権限の確認が必要です。設定の「自動バックアップを開始」から許可してください");
+          return;
+        }
+        backupRunning = true;
+      }, true);
+      if (backupRunning) {
+        render();
+        scheduleBackup();
+      }
+    } catch (error) {
+      if (settingsLoaded) await stopBackup("自動再開できません: " + error.message);
+      else {
+        backupSupported = false;
+        setBackupStatus("設定を読み込めません: " + error.message);
+      }
     }
   }
 
@@ -780,12 +1166,25 @@
       event.preventDefault();
       dragDropped = true;
       list.classList.remove("is-over");
-      syncStateFromBoard();
-      toast("カードを移動しました");
+      syncStateFromBoard(draggedId);
     });
   });
 
   elements.cardTitleInput.addEventListener("input", clearTitleError);
+  elements.cardConflictReload.addEventListener("click", async function () {
+    if (editorSaving) return;
+    var id = activeCardId;
+    if (!await askConfirm("入力を破棄しますか？", "編集中の入力を破棄し、最新のカード内容を読み直します。", "最新を読み込む")) return;
+    await refreshBoard();
+    var card = findCard(id);
+    if (!card || card.deletedAt !== null || editorSaving) return;
+    originalDraft = { title: card.title, description: card.description, snapshot: JSON.stringify(card) };
+    elements.cardTitleInput.value = card.title;
+    elements.cardDescriptionInput.value = card.description;
+    elements.cardConflict.hidden = true;
+    clearTitleError();
+    document.querySelectorAll("[data-move]").forEach(function (button) { button.disabled = button.dataset.move === card.status; button.setAttribute("aria-current", String(button.disabled)); });
+  });
   elements.cardCloseButton.addEventListener("click", function () { commitCardEditor(); });
   elements.cardForm.addEventListener("submit", function (event) { event.preventDefault(); });
   elements.cardDialog.addEventListener("cancel", function (event) {
@@ -815,15 +1214,14 @@
   });
 
   elements.emptyTrashButton.addEventListener("click", async function () {
-    var count = trashedCards().length;
+    var selectedIds = new Set(trashedCards().map(function (card) { return card.id; }));
+    var count = selectedIds.size;
     if (!count) return;
     var accepted = await askConfirm("ごみ箱を空にしますか？", count + "件のカードを完全に削除します。この操作は取り消せません。", "空にする");
     if (!accepted) return;
-    state.cards = state.cards.filter(function (card) { return card.deletedAt === null; });
-    saveState();
-    render();
-    renderTrash();
-    toast("ごみ箱を空にしました");
+    if (await updateBoard(function () {
+      state.cards = state.cards.filter(function (card) { return card.deletedAt === null || !selectedIds.has(card.id); });
+    })) toast("確認したカードをごみ箱から削除しました");
   });
 
   elements.trashAllButton.addEventListener("click", async function () {
@@ -832,11 +1230,12 @@
     if (!cards.length) return;
     var accepted = await askConfirm("すべてごみ箱へ移動しますか？", cards.length + "件のカードをボードからごみ箱へ移動します。", "移動する");
     if (!accepted) return;
-    var timestamp = now();
-    cards.forEach(function (card) { card.deletedAt = timestamp; card.updatedAt = timestamp; });
-    saveState();
-    render();
-    toast("すべてのカードをごみ箱へ移動しました");
+    var selectedIds = new Set(cards.map(function (card) { return card.id; }));
+    if (await updateBoard(function () {
+      var timestamp = now();
+      state.cards.filter(function (card) { return selectedIds.has(card.id) && card.deletedAt === null; })
+        .forEach(function (card) { card.deletedAt = timestamp; card.updatedAt = timestamp; });
+    })) toast("確認したカードをごみ箱へ移動しました");
   });
 
   elements.confirmOk.addEventListener("click", function () { resolveConfirm(true); });
@@ -847,7 +1246,11 @@
   });
 
   elements.exportButton.addEventListener("click", exportBoard);
-  elements.importButton.addEventListener("click", function () { elements.importInput.click(); });
+  elements.importButton.addEventListener("click", function () {
+    if (backupBusy) return;
+    if (backupSupported) connectBackup("import");
+    else elements.importInput.click();
+  });
   elements.importInput.addEventListener("change", async function () {
     await importFromFile(elements.importInput.files[0]);
     elements.importInput.value = "";
@@ -859,7 +1262,53 @@
     try { window.localStorage.setItem(THEME_KEY, next); } catch (error) { /* Theme persistence is optional. */ }
   });
 
+  elements.backupSettingsButton.addEventListener("click", function () {
+    document.querySelector(".more-menu").removeAttribute("open");
+    elements.backupDialog.showModal();
+  });
+  elements.backupAction.addEventListener("click", async function () {
+    if (backupBusy || !backupSupported) return;
+    if (!backupRunning) {
+      await connectBackup(backupRecord ? "resume" : "new");
+      return;
+    }
+    backupBusy = true;
+    await stopBackup("停止中");
+    backupBusy = false;
+    setBackupStatus(backupMessage);
+  });
+  document.getElementById("backup-connect-cancel").addEventListener("click", function () { resolveBackupConnect(null); });
+  elements.backupConnectImport.addEventListener("click", function () { resolveBackupConnect("import"); });
+  document.getElementById("backup-connect-import-only").addEventListener("click", function () { resolveBackupConnect("import-only"); });
+  document.getElementById("backup-connect-overwrite").addEventListener("click", function () { resolveBackupConnect("overwrite"); });
+  elements.backupConnectDialog.addEventListener("cancel", function (event) { event.preventDefault(); resolveBackupConnect(null); });
+  installBackdropDismiss(elements.backupDialog, function () { if (!backupBusy) elements.backupDialog.close(); });
+  window.addEventListener("storage", async function (event) {
+    if (event.key === STORAGE_KEY || event.key === null) refreshBoard();
+    if ((event.key === BACKUP_SIGNAL || event.key === null) && backupSupported) {
+      try {
+        await withBoardLock(async function () {
+          var current = await backupStore(false);
+          if (!current || !backupRecord || current.token !== backupRecord.token) {
+            stopLocalBackup("別タブで設定が変更されました。このタブでは停止中");
+            backupRecord = current;
+            setBackupStatus(backupMessage);
+          }
+        });
+      } catch (error) { stopLocalBackup("設定を再取得できません: " + error.message); }
+    }
+  });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) refreshBoard(); });
+  window.addEventListener("pageshow", function (event) { if (event.persisted) refreshBoard(); });
+  window.addEventListener("beforeunload", function (event) {
+    if (backupRunning && (backupTimer !== null || backupMessage === "保存中" || backupMessage === "保存待ち")) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+
   initializeTheme();
   loadState();
   render();
+  initializeBackup();
 }());

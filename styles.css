@@ -96,6 +96,42 @@ summary:focus-visible,
   outline-offset: 2px;
 }
 
+#backup-detail {
+  overflow-wrap: anywhere;
+}
+
+.backup-actions button,
+.conflict-notice button {
+  padding: 7px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.conflict-notice {
+  padding: 12px;
+  margin-top: 12px;
+  border: 1px solid var(--danger);
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.conflict-notice pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .skip-link {
   position: fixed;
   z-index: 100;
@@ -225,6 +261,7 @@ summary:focus-visible,
 }
 
 .more-menu-panel {
+  display: grid;
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
@@ -529,13 +566,11 @@ summary:focus-visible,
   text-align: center;
 }
 
-.privacy-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 7px;
-  background: var(--done);
-  border-radius: 50%;
+#backup-status {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dialog {
