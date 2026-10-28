@@ -39,25 +39,31 @@
     </div>
 
     <nav class="toolbar" aria-label="ボードの操作">
+      <button class="toolbar-button" id="file-open-button" type="button" hidden>
+        <span aria-hidden="true">▱</span><span>開く</span>
+      </button>
+      <button class="toolbar-button" id="file-save-button" type="button" hidden>
+        <span aria-hidden="true">▣</span><span>保存</span>
+      </button>
       <button class="toolbar-button" id="trash-button" type="button">
         <span aria-hidden="true">♲</span>
         <span>ごみ箱</span>
         <span class="count-badge" id="trash-count" hidden>0</span>
       </button>
-      <button class="toolbar-button" id="export-button" type="button">
-        <span aria-hidden="true">↓</span><span>エクスポート</span>
-      </button>
       <button class="toolbar-button" id="import-button" type="button">
         <span aria-hidden="true">↑</span><span>インポート</span>
+      </button>
+      <button class="toolbar-button" id="export-button" type="button">
+        <span aria-hidden="true">↓</span><span>エクスポート</span>
       </button>
       <button class="toolbar-button icon-button" id="theme-button" type="button" aria-label="ダークモードに切り替える" title="テーマを切り替える">
         <span id="theme-icon" aria-hidden="true">☾</span>
       </button>
-      <details class="more-menu">
+      <details class="more-menu" hidden>
         <summary class="toolbar-button icon-button" aria-label="その他の操作" title="その他の操作">•••</summary>
         <div class="more-menu-panel">
-          <button id="backup-settings-button" type="button">自動バックアップ設定</button>
-          <button id="trash-all-button" type="button">すべてごみ箱へ</button>
+          <button id="file-save-as-button" type="button" hidden>名前を付けて保存</button>
+          <button id="file-settings-button" type="button" hidden>自動保存設定</button>
         </div>
       </details>
     </nav>
@@ -109,7 +115,7 @@
   </main>
 
   <footer class="app-footer">
-    <span id="backup-status" role="status">自動バックアップ: 確認中</span>
+    <span id="file-status" role="status">ファイル: 確認中</span>
   </footer>
 
   <input id="import-input" type="file" accept="application/json,.json" hidden>
@@ -180,31 +186,41 @@
     </div>
   </dialog>
 
-  <dialog class="dialog" id="backup-dialog" aria-labelledby="backup-title">
+  <dialog class="dialog" id="file-settings-dialog" aria-labelledby="file-settings-title">
     <div class="dialog-surface">
       <header class="dialog-header">
-        <h2 id="backup-title">自動バックアップ</h2>
-        <button class="dialog-close" type="button" data-dialog-close="backup-dialog" aria-label="設定を閉じる"></button>
+        <h2 id="file-settings-title">自動保存</h2>
+        <button class="dialog-close" type="button" data-dialog-close="file-settings-dialog" aria-label="設定を閉じる"></button>
       </header>
-      <p id="backup-detail" role="status"></p>
-      <p>変更確定から1秒後に、カードとごみ箱をJSONへ保存します。有効な接続は更新・再起動後も自動で復元します。停止後や権限不足の場合は「開始」からファイルの内容と権限を確認します。</p>
-      <p>既存のJSONとの連携・保存先の変更は「インポート」から行えます。別ブラウザや外部アプリから同じファイルを同時に編集しないでください。</p>
-      <div class="backup-actions">
-        <button id="backup-action" type="button" disabled>バックアップファイルを作成</button>
+      <p id="file-settings-detail" role="status"></p>
+      <p>自動保存を有効にすると、変更確定から1秒後に現在のファイルへ保存します。無効な場合も「保存」で書き込めます。更新・再起動後も保存先と設定を引き継ぎます。</p>
+      <p>保存先の変更は「開く」または「名前を付けて保存」から行えます。別ブラウザや外部アプリから同じファイルを同時に編集しないでください。</p>
+      <div class="auto-save-actions">
+        <button id="auto-save-action" type="button" disabled>自動保存を有効にする</button>
       </div>
     </div>
   </dialog>
 
-  <dialog class="dialog" id="backup-connect-dialog" aria-labelledby="backup-connect-title">
+  <dialog class="dialog" id="file-open-dialog" aria-labelledby="file-open-title">
     <div class="dialog-surface">
-      <h2 id="backup-connect-title">既存ファイルの扱い</h2>
-      <p id="backup-connect-message"></p>
-      <p id="backup-connect-explanation"></p>
-      <div class="backup-actions">
-        <button id="backup-connect-cancel" type="button">キャンセル</button>
-        <button id="backup-connect-import-only" type="button" hidden>取り込むだけ</button>
-        <button id="backup-connect-import" type="button">インポートして開始</button>
-        <button id="backup-connect-overwrite" type="button">現在のボードで上書きして開始</button>
+      <h2 id="file-open-title">開く</h2>
+      <p>選択したJSONの内容でボードとごみ箱を置き換えます。</p>
+      <label><input id="file-open-auto" type="checkbox" checked> 開いたファイルに自動保存する</label>
+      <div class="auto-save-actions">
+        <button data-dialog-close="file-open-dialog" type="button">キャンセル</button>
+        <button id="file-open-select" type="button">ファイルを選択</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="file-unsaved-dialog" aria-labelledby="file-unsaved-title">
+    <div class="dialog-surface">
+      <h2 id="file-unsaved-title">ファイルに未保存の変更があります</h2>
+      <p>現在の内容を保存してから、別のファイルを開きますか？ 保存に失敗した場合は置き換えません。</p>
+      <div class="auto-save-actions">
+        <button id="file-unsaved-cancel" type="button">キャンセル</button>
+        <button id="file-unsaved-discard" type="button">保存せず開く</button>
+        <button id="file-unsaved-save" type="button">保存して開く</button>
       </div>
     </div>
   </dialog>

@@ -45,6 +45,8 @@ node --check .\app.js
 
 npmのインストールやビルドは行わない。製品上の詳細な制約と受け入れ条件は `SPEC.md` に従う。
 
+ファイル連携の非対応時の動作は、`index.html?fileAccess=off` で確認する。HTTP/HTTPSでも同じクエリーを付けられる。通常の対応判定へ戻すには指定を外して再読み込みする。他のタブは影響を受けないため、ファイルへの書き込みも止めて確認したい場合は通常モードのタブを閉じる。
+
 ## Style Guide
 
 ### General Principles

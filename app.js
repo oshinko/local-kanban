@@ -4,12 +4,15 @@
   var STORAGE_KEY = "simple-kanban:data";
   var THEME_KEY = "simple-kanban:theme";
   var BOARD_LOCK = "simple-kanban:board";
-  var BACKUP_SIGNAL = "simple-kanban:backup-signal";
+  var FILE_SETTINGS_SIGNAL = "simple-kanban:file-settings-signal";
   var DATA_VERSION = 1;
   var STATUSES = ["todo", "doing", "done"];
   var STATUS_LABELS = { todo: "ToDo", doing: "Doing", done: "Done" };
 
   var state = { version: DATA_VERSION, cards: [] };
+  var documentToken = "";
+  var fileDirty = false;
+  var draggedDocumentToken = "";
   var storageAvailable = false;
   var activeCardId = null;
   var originalDraft = null;
@@ -22,24 +25,31 @@
   var hasStoredState = false;
   var storageDamaged = false;
   var editorSaving = false;
-  var backupSupported = false;
-  var backupRecord = null;
-  var backupRunning = false;
-  var backupTimer = null;
-  var backupBusy = false;
-  var backupConnectResolver = null;
-  var backupCandidate = null;
-  var backupMessage = "確認中";
+  var fileAccessSupported = false;
+  var currentFile = null;
+  var autoSaveRunning = false;
+  var autoSaveTimer = null;
+  var fileOperationBusy = false;
+  var unsavedResolver = null;
+  var openDecision = null;
+  var fileStatusMessage = "確認中";
   var locksUsable = Boolean(navigator.locks && typeof navigator.locks.request === "function");
 
   var elements = {
+    moreMenu: document.querySelector(".more-menu"),
     storageWarning: document.getElementById("storage-warning"),
     trashButton: document.getElementById("trash-button"),
     trashCount: document.getElementById("trash-count"),
-    trashAllButton: document.getElementById("trash-all-button"),
     exportButton: document.getElementById("export-button"),
     importButton: document.getElementById("import-button"),
     importInput: document.getElementById("import-input"),
+    fileOpenButton: document.getElementById("file-open-button"),
+    fileSaveButton: document.getElementById("file-save-button"),
+    fileSaveAsButton: document.getElementById("file-save-as-button"),
+    fileOpenDialog: document.getElementById("file-open-dialog"),
+    fileOpenAuto: document.getElementById("file-open-auto"),
+    fileUnsavedDialog: document.getElementById("file-unsaved-dialog"),
+    fileUnsavedSave: document.getElementById("file-unsaved-save"),
     themeButton: document.getElementById("theme-button"),
     themeIcon: document.getElementById("theme-icon"),
     cardTemplate: document.getElementById("card-template"),
@@ -54,14 +64,11 @@
     cardConflict: document.getElementById("card-conflict"),
     cardConflictLatest: document.getElementById("card-conflict-latest"),
     cardConflictReload: document.getElementById("card-conflict-reload"),
-    backupStatus: document.getElementById("backup-status"),
-    backupDetail: document.getElementById("backup-detail"),
-    backupDialog: document.getElementById("backup-dialog"),
-    backupSettingsButton: document.getElementById("backup-settings-button"),
-    backupAction: document.getElementById("backup-action"),
-    backupConnectDialog: document.getElementById("backup-connect-dialog"),
-    backupConnectMessage: document.getElementById("backup-connect-message"),
-    backupConnectImport: document.getElementById("backup-connect-import"),
+    fileStatus: document.getElementById("file-status"),
+    fileSettingsDetail: document.getElementById("file-settings-detail"),
+    fileSettingsDialog: document.getElementById("file-settings-dialog"),
+    fileSettingsButton: document.getElementById("file-settings-button"),
+    autoSaveAction: document.getElementById("auto-save-action"),
     trashDialog: document.getElementById("trash-dialog"),
     trashList: document.getElementById("trash-list"),
     emptyTrashButton: document.getElementById("empty-trash-button"),
@@ -198,7 +205,9 @@
     try {
       var saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        state = validateData(JSON.parse(saved));
+        var input = JSON.parse(saved);
+        state = validateData(input);
+        documentToken = typeof input.documentToken === "string" ? input.documentToken : "";
         hasStoredState = true;
       }
     } catch (error) {
@@ -214,7 +223,7 @@
       return false;
     }
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.assign({}, state, { documentToken: documentToken })));
       hasStoredState = true;
       return true;
     } catch (error) {
@@ -238,8 +247,8 @@
     } catch (error) {
       if (entered) throw error;
       locksUsable = false;
-      stopLocalBackup("排他制御を利用できません。手動エクスポートを利用してください");
-      backupSupported = false;
+      stopLocalAutoSave("排他制御を利用できません。手動エクスポートを利用してください");
+      fileAccessSupported = false;
       if (requireLock) throw error;
       return action();
     }
@@ -254,11 +263,13 @@
     if (!storageAvailable) return;
     var saved = window.localStorage.getItem(STORAGE_KEY);
     if (!saved && hasStoredState && !allowRecovery) {
-      throw new Error("保存データが消失しました。バックアップを停止します。インポートで復旧してください。");
+      throw new Error("保存データが消失しました。自動保存を停止します。インポートで復旧してください。");
     }
     if (saved) {
       try {
-        state = validateData(JSON.parse(saved));
+        var input = JSON.parse(saved);
+        state = validateData(input);
+        documentToken = typeof input.documentToken === "string" ? input.documentToken : "";
         hasStoredState = true;
       } catch (error) {
         storageDamaged = true;
@@ -267,12 +278,18 @@
     }
   }
 
-  async function updateBoard(change, allowRecovery) {
+  async function updateBoard(change, allowRecovery, expectedDocumentToken) {
+    if (expectedDocumentToken === undefined) expectedDocumentToken = documentToken;
     var loaded = false;
     try {
-      await withBoardLock(function () {
+      await withBoardLock(async function () {
         readLatestState(allowRecovery);
         loaded = true;
+        if (expectedDocumentToken !== documentToken) {
+          if (fileAccessSupported) await restoreFileRecord();
+          if (activeCardId) showCardConflict();
+          throw new Error("別タブでファイルが切り替わりました。最新のボードを確認してください。");
+        }
         var previous = JSON.stringify(state);
         try {
           change();
@@ -287,10 +304,11 @@
         }
       });
       render();
-      scheduleBackup();
+      await refreshFileStatus();
+      scheduleAutoSave();
       return true;
     } catch (error) {
-      if (!loaded || !storageAvailable) await stopBackup("停止: " + error.message);
+      if (!loaded || !storageAvailable) await stopAutoSave("停止: " + error.message);
       toast(error.message);
       render();
       return false;
@@ -299,12 +317,16 @@
 
   async function refreshBoard() {
     try {
-      await withBoardLock(function () { readLatestState(false); });
+      await withBoardLock(async function () {
+        readLatestState(false);
+        if (fileAccessSupported) await restoreFileRecord();
+      });
       if (!draggedId && !touchDrag) render();
-      if (activeCardId && JSON.stringify(findCard(activeCardId)) !== originalDraft.snapshot) showCardConflict();
-      scheduleBackup();
+      if (activeCardId && (documentToken !== originalDraft.documentToken || JSON.stringify(findCard(activeCardId)) !== originalDraft.snapshot)) showCardConflict();
+      await refreshFileStatus();
+      scheduleAutoSave();
     } catch (error) {
-      await stopBackup("停止: " + error.message);
+      await stopAutoSave("停止: " + error.message);
       showStorageWarning(error.message);
     }
   }
@@ -384,7 +406,6 @@
     elements.trashCount.textContent = String(trashLength);
     elements.trashCount.hidden = trashLength === 0;
     elements.emptyTrashButton.disabled = trashLength === 0;
-    elements.trashAllButton.disabled = state.cards.every(function (card) { return card.deletedAt !== null; });
     if (elements.trashDialog.open) renderTrash();
   }
 
@@ -460,7 +481,7 @@
     var card = findCard(id);
     if (!card || card.deletedAt !== null) return;
     activeCardId = id;
-    originalDraft = { title: card.title, description: card.description, snapshot: JSON.stringify(card) };
+    originalDraft = { title: card.title, description: card.description, snapshot: JSON.stringify(card), documentToken: documentToken };
     elements.cardConflict.hidden = true;
     elements.cardTitleInput.value = card.title;
     elements.cardDescriptionInput.value = card.description;
@@ -506,7 +527,7 @@
     elements.cardDescriptionInput.readOnly = true;
     var committed = await updateBoard(function () {
       var card = findCard(activeCardId);
-      if (!card || card.deletedAt !== null || JSON.stringify(card) !== originalDraft.snapshot) {
+      if (!card || card.deletedAt !== null || documentToken !== originalDraft.documentToken || JSON.stringify(card) !== originalDraft.snapshot) {
         showCardConflict();
         throw new Error("別タブの変更と競合しました。入力を保持しています。");
       }
@@ -692,6 +713,7 @@
 
   function onDragStart(event) {
     draggedId = event.currentTarget.dataset.id;
+    draggedDocumentToken = documentToken;
     dragDropped = false;
     event.currentTarget.classList.add("is-dragging");
     event.dataTransfer.effectAllowed = "move";
@@ -711,6 +733,7 @@
       if (event.pointerType === "mouse" || event.button !== 0) return;
       touchDrag = {
         id: id,
+        documentToken: documentToken,
         node: node,
         handle: handle,
         pointerId: event.pointerId,
@@ -761,6 +784,7 @@
     if (!touchDrag || touchDrag.pointerId !== event.pointerId) return;
     var wasActive = touchDrag.active;
     var id = touchDrag.id;
+    var expectedDocumentToken = touchDrag.documentToken;
     if (touchDrag.ghost) touchDrag.ghost.remove();
     touchDrag.node.classList.remove("is-dragging");
     document.querySelectorAll(".card-list").forEach(function (list) { list.classList.remove("is-over"); });
@@ -772,7 +796,7 @@
       if (suppressClickId === id) suppressClickId = null;
     }, 450);
     if (shouldCommit) {
-      syncStateFromBoard(id);
+      syncStateFromBoard(id, expectedDocumentToken);
     } else {
       render();
     }
@@ -787,7 +811,7 @@
     }, { offset: Number.NEGATIVE_INFINITY, element: null }).element;
   }
 
-  async function syncStateFromBoard(id) {
+  async function syncStateFromBoard(id, expectedDocumentToken) {
     var node = Array.from(document.querySelectorAll(".card-list .card")).find(function (item) { return item.dataset.id === id; });
     if (!node) return;
     var destination = node.parentElement.dataset.list;
@@ -803,7 +827,7 @@
         if (item.order !== order || item.id === id) item.updatedAt = now();
         item.order = order;
       });
-    })) toast("カードを移動しました");
+    }, false, expectedDocumentToken)) toast("カードを移動しました");
   }
 
   async function exportBoard() {
@@ -817,7 +841,7 @@
     var date = new Date();
     var localDate = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
     link.href = url;
-    link.download = "kanban-backup-" + localDate + ".json";
+    link.download = "kanban-" + localDate + ".json";
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -868,253 +892,338 @@
       }
       var accepted = await askConfirm(
         "カードをインポートしますか？",
-        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップし、現在の内容を保持します。このファイルへの自動バックアップは開始しません。",
-        "取り込むだけ"
+        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップし、現在の内容を保持します。",
+        "インポートする"
       );
       if (!accepted) return;
       if (await updateBoard(function () {
         merged = mergeData(state, incoming);
         state = merged.data;
-      }, true)) toast(merged.added + "件を取り込みました。このファイルへの自動バックアップは開始していません。");
+      }, true)) toast(merged.added + "件をインポートしました（重複 " + merged.skipped + "件をスキップ）");
     } catch (error) {
       toast(error instanceof Error ? error.message : "JSONファイルを読み込めませんでした");
     }
   }
 
-  function backupStore(write, value) {
-    return new Promise(function (resolve, reject) {
-      var request = window.indexedDB.open("simple-kanban:backup", 1);
-      request.onupgradeneeded = function () { request.result.createObjectStore("settings"); };
-      request.onerror = function () { reject(request.error); };
-      request.onblocked = function () { setBackupStatus("設定の読み込みを他タブがブロックしています"); };
+  async function fileSettingsStore(write, value, legacy) {
+    // Old names are used only to migrate settings from earlier releases.
+    var databaseName = legacy ? "simple-kanban:backup" : "simple-kanban:file-settings";
+    var recordKey = legacy ? "backup" : "current-file";
+    var result = await new Promise(function (resolve, reject) {
+      var created = false;
+      var request = window.indexedDB.open(databaseName, 1);
+      request.onupgradeneeded = function () {
+        if (legacy) { created = true; request.transaction.abort(); }
+        else request.result.createObjectStore("settings");
+      };
+      request.onerror = function () { if (created) resolve(undefined); else reject(request.error); };
+      request.onblocked = function () { setFileStatus("設定の読み込みを他タブがブロックしています"); };
       request.onsuccess = function () {
         var db = request.result;
         db.onversionchange = function () { db.close(); };
         try {
           var transaction = db.transaction("settings", write ? "readwrite" : "readonly");
-          var operation = write ? transaction.objectStore("settings").put(value, "backup") : transaction.objectStore("settings").get("backup");
+          var operation = write ? transaction.objectStore("settings").put(value, recordKey) : transaction.objectStore("settings").get(recordKey);
           transaction.oncomplete = function () { db.close(); resolve(operation.result); };
-          transaction.onabort = function () { db.close(); reject(transaction.error || new Error("バックアップ設定を保存できませんでした。")); };
+          transaction.onabort = function () { db.close(); reject(transaction.error || new Error("ファイル設定を保存できませんでした。")); };
         } catch (error) {
           db.close();
           reject(error);
         }
       };
     });
+    if (!write && !legacy && result === undefined) {
+      result = await fileSettingsStore(false, undefined, true);
+      // Persist even an empty result, so a later read cannot revive old settings.
+      await fileSettingsStore(true, result || null);
+    }
+    return result;
   }
 
-  function setBackupStatus(message) {
-    backupMessage = message;
-    var text = (backupRunning ? "接続中" : backupRecord ? "停止中" : "未接続") + " · " + (backupRecord ? backupRecord.handle.name + " · " : "") + message;
-    elements.backupStatus.textContent = "自動バックアップ: " + text;
-    elements.backupStatus.title = elements.backupStatus.textContent;
-    elements.backupDetail.textContent = text;
-    elements.backupAction.textContent = backupRunning ? "自動バックアップを停止" : backupRecord ? "自動バックアップを開始" : "バックアップファイルを作成";
-    elements.backupAction.disabled = !backupSupported || backupBusy;
-    elements.importButton.disabled = backupBusy;
+  function setFileStatus(message) {
+    fileStatusMessage = message;
+    var text = [currentFile ? currentFile.handle.name : "未選択", fileDirty ? "ファイルに未保存" : null, currentFile ? "自動保存" + (autoSaveRunning ? "ON" : "OFF") : null, message].filter(Boolean).join(" · ");
+    elements.fileStatus.textContent = "ファイル: " + text;
+    elements.fileStatus.title = elements.fileStatus.textContent;
+    elements.fileSettingsDetail.textContent = text;
+    elements.autoSaveAction.textContent = autoSaveRunning ? "自動保存を無効にする" : "自動保存を有効にする";
+    elements.autoSaveAction.disabled = !fileAccessSupported || !currentFile || fileOperationBusy;
+    elements.fileOpenButton.hidden = !fileAccessSupported;
+    elements.fileSaveButton.hidden = !fileAccessSupported;
+    elements.fileSaveAsButton.hidden = !fileAccessSupported;
+    elements.fileSettingsButton.hidden = !fileAccessSupported;
+    elements.moreMenu.hidden = !fileAccessSupported;
+    if (!fileAccessSupported) elements.moreMenu.removeAttribute("open");
+    elements.fileOpenButton.disabled = fileOperationBusy;
+    elements.fileSaveButton.disabled = fileOperationBusy;
+    elements.fileSaveAsButton.disabled = fileOperationBusy;
+    elements.importButton.disabled = fileOperationBusy;
   }
 
-  function stopLocalBackup(message) {
-    backupRunning = false;
-    window.clearTimeout(backupTimer);
-    backupTimer = null;
-    if (backupSupported) setBackupStatus(message);
+  async function hashState(data) {
+    var digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(data)));
+    return Array.from(new Uint8Array(digest)).map(function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
   }
 
-  function signalBackupChange() {
-    window.localStorage.setItem(BACKUP_SIGNAL, makeId());
+  async function refreshFileStatus() {
+    if (!fileAccessSupported) return;
+    fileDirty = currentFile ? Boolean(hasStoredState || state.cards.length) && await hashState(state) !== currentFile.savedHash : state.cards.length > 0;
+    if (currentFile && !hasStoredState && state.cards.length === 0) {
+      setFileStatus("作業データを確認できません。「開く」でファイルを読み直してください");
+      return;
+    }
+    setFileStatus(currentFile && currentFile.enabled && !autoSaveRunning ? "書き込み権限の確認が必要です。「保存」または自動保存設定から許可してください" : fileDirty ? "変更はブラウザ内に保存されています" : currentFile ? (currentFile.savedAt ? "保存済み " + formatDate(currentFile.savedAt) : "読み込み済み") : "ブラウザ内に保存");
   }
 
-  async function stopBackup(message) {
-    var token = backupRecord && backupRecord.token;
-    stopLocalBackup(message);
-    if (!backupSupported || !backupRecord) return;
+  // Called under BOARD_LOCK, alongside reading the working board.
+  async function restoreFileRecord() {
+    currentFile = await fileSettingsStore(false);
+    if (currentFile && currentFile.token !== documentToken) throw new Error("保存先とボードの関連付けを確認できません。「開く」で読み直してください。");
+    autoSaveRunning = Boolean(currentFile && currentFile.enabled && await currentFile.handle.queryPermission({ mode: "readwrite" }) === "granted");
+  }
+
+  function stopLocalAutoSave(message) {
+    autoSaveRunning = false;
+    window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    if (fileAccessSupported) setFileStatus(message);
+  }
+
+  function signalFileSettingsChange() {
+    window.localStorage.setItem(FILE_SETTINGS_SIGNAL, makeId());
+  }
+
+  async function stopAutoSave(message) {
+    var token = currentFile && currentFile.token;
+    stopLocalAutoSave(message);
+    if (!fileAccessSupported || !currentFile) return;
     try {
       await withBoardLock(async function () {
-        var current = await backupStore(false);
+        var current = await fileSettingsStore(false);
         if (!current || current.token !== token) return;
-        backupRecord = { handle: current.handle, token: makeId(), enabled: false };
-        await backupStore(true, backupRecord);
-        signalBackupChange();
+        currentFile = Object.assign({}, current, { enabled: false });
+        await fileSettingsStore(true, currentFile);
+        signalFileSettingsChange();
       }, true);
-      setBackupStatus(message);
+      setFileStatus(message);
     } catch (error) {
-      setBackupStatus(message + "（停止設定を保存できません: " + error.message + "）");
+      setFileStatus(message + "（停止設定を保存できません: " + error.message + "）");
     }
   }
 
-  function scheduleBackup() {
-    if (!backupRunning) return;
-    window.clearTimeout(backupTimer);
-    setBackupStatus("保存待ち");
-    backupTimer = window.setTimeout(writeBackup, 1000);
+  function scheduleAutoSave() {
+    window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    if (!autoSaveRunning || !fileDirty) return;
+    setFileStatus("保存待ち");
+    autoSaveTimer = window.setTimeout(autoSaveFile, 1000);
   }
 
-  async function writeBackup() {
-    backupTimer = null;
-    if (!backupRunning) return;
-    var token = backupRecord.token;
+  // The caller holds BOARD_LOCK through file close and saved-state bookkeeping.
+  async function writeFileData(record) {
+    var content = JSON.stringify(state, null, 2);
+    if (new Blob([content]).size > 10 * 1024 * 1024) throw new Error("ファイルが上限10MBを超えています。エクスポートで保管してください。");
+    var savedHash = await hashState(state);
+    var stream = await record.handle.createWritable();
+    try {
+      await stream.write(content);
+      await stream.close();
+    } catch (error) {
+      await stream.abort().catch(function () { /* The stream may already be closed. */ });
+      throw error;
+    }
+    var saved = Object.assign({}, record, { savedHash: savedHash, savedAt: now() });
+    await fileSettingsStore(true, saved);
+    return saved;
+  }
+
+  async function autoSaveFile() {
+    autoSaveTimer = null;
+    if (!autoSaveRunning) return;
+    var token = currentFile.token;
     try {
       await withBoardLock(async function () {
-        var current = await backupStore(false);
-        if (!backupRunning || !current || !current.enabled || current.token !== token) {
-          stopLocalBackup("停止: 別タブで設定が変更されました");
+        var current = await fileSettingsStore(false);
+        if (!autoSaveRunning || !current || !current.enabled || current.token !== token) {
+          stopLocalAutoSave("停止: 別タブで設定が変更されました");
           return;
         }
         if (!storageAvailable || storageDamaged || !window.localStorage.getItem(STORAGE_KEY)) throw new Error("ブラウザ内の保存データを確認できません。インポートで復旧してください。");
         readLatestState(false);
-        if (await current.handle.queryPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限がありません。設定の「自動バックアップを開始」から許可してください。");
-        setBackupStatus("保存中");
-        var content = JSON.stringify(state, null, 2);
-        if (new Blob([content]).size > 10 * 1024 * 1024) throw new Error("バックアップが上限10MBを超えています。手動エクスポートで保管してください。");
-        var stream = await current.handle.createWritable();
-        try {
-          await stream.write(content);
-          await stream.close();
-        } catch (error) {
-          await stream.abort().catch(function () { /* The stream may already be closed. */ });
-          throw error;
-        }
-        setBackupStatus("保存済み " + new Date().toLocaleTimeString("ja-JP"));
+        if (documentToken !== current.token) throw new Error("別タブでファイルが切り替わりました。");
+        if (await current.handle.queryPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限がありません。「保存」または自動保存設定から許可してください。");
+        if (await hashState(state) === current.savedHash) { currentFile = current; return; }
+        setFileStatus("保存中");
+        currentFile = await writeFileData(current);
+        signalFileSettingsChange();
       }, true);
+      await refreshFileStatus();
     } catch (error) {
-      await stopBackup("失敗: " + error.message);
+      await stopAutoSave("失敗: " + error.message);
     }
   }
 
-  async function resolveBackupConnect(choice) {
-    if (!backupConnectResolver) return;
-    if (choice && choice !== "import-only") {
-      try {
-        if (await backupCandidate.requestPermission({ mode: "readwrite" }) !== "granted") {
-          toast("書き込み権限が許可されませんでした。開始していません。");
-          return;
-        }
-      } catch (error) { toast("権限を取得できません: " + error.message); return; }
+  async function saveFile(asNew, nested, expectedToken) {
+    if (!fileAccessSupported || (fileOperationBusy && !nested)) return false;
+    var wasBusy = fileOperationBusy;
+    fileOperationBusy = true;
+    setFileStatus(fileStatusMessage);
+    if (expectedToken === undefined) expectedToken = documentToken;
+    var remembered = currentFile;
+    try {
+      // Do not await storage or hashing before invoking a picker/permission prompt.
+      var handle = remembered && !asNew ? remembered.handle : await window.showSaveFilePicker({
+        suggestedName: remembered ? remembered.handle.name : "kanban.json",
+        startIn: remembered ? remembered.handle : "documents",
+        types: [{ description: "Kanban JSON", accept: { "application/json": [".json"] } }]
+      });
+      if (remembered && !asNew && await handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限が許可されませんでした。");
+      await withBoardLock(async function () {
+        if (remembered && !window.localStorage.getItem(STORAGE_KEY)) throw new Error("作業データがありません。「開く」で読み直してください。");
+        readLatestState(false);
+        if (expectedToken !== documentToken) throw new Error("別タブでファイルが切り替わりました。もう一度保存してください。");
+        var current = await fileSettingsStore(false);
+        if ((current && current.token) !== (remembered && remembered.token)) throw new Error("保存先が変更されました。もう一度保存してください。");
+        var next = Object.assign({}, current, { handle: handle, token: asNew || !current ? makeId() : current.token, enabled: Boolean(current && current.enabled) });
+        currentFile = await writeFileData(next);
+        documentToken = currentFile.token;
+        if (!saveState()) throw new Error("ファイルへは保存しましたが、ブラウザへの保存に失敗しました。");
+        autoSaveRunning = currentFile.enabled;
+        signalFileSettingsChange();
+      }, true);
+      await refreshFileStatus();
+      toast("ファイルに保存しました");
+      return true;
+    } catch (error) {
+      if (error.name !== "AbortError") toast("保存できません: " + error.message);
+      return false;
+    } finally {
+      fileOperationBusy = wasBusy;
+      setFileStatus(fileStatusMessage);
     }
-    if (!backupConnectResolver) return;
-    var resolve = backupConnectResolver;
-    backupConnectResolver = null;
-    backupCandidate = null;
-    elements.backupConnectDialog.close();
+  }
+
+  function resolveUnsaved(choice) {
+    if (!unsavedResolver) return;
+    var resolve = unsavedResolver;
+    unsavedResolver = null;
+    elements.fileUnsavedDialog.close();
     resolve(choice);
   }
 
-  async function connectBackup(mode) {
-    if (backupBusy || !backupSupported) return;
-    backupBusy = true;
-    var connectingDestination = false;
-    if (mode !== "import") stopLocalBackup("保存先の確認中");
-    else setBackupStatus(backupMessage);
+  async function openFile(autoSave) {
+    if (fileOperationBusy || !fileAccessSupported) return;
+    fileOperationBusy = true;
+    setFileStatus(fileStatusMessage);
     try {
-      // Pickers and permission prompts must start from the user's click.
-      var options = { types: [{ description: "Kanban JSON", accept: { "application/json": [".json"] } }] };
-      var handle;
-      var resumeToken = backupRecord && backupRecord.token;
-      if (mode === "new") handle = await window.showSaveFilePicker(Object.assign({ suggestedName: "kanban-backup.json" }, options));
-      else if (mode === "import") handle = (await window.showOpenFilePicker(options))[0];
-      else {
-        handle = backupRecord.handle;
-        if (await handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限が許可されませんでした。");
-      }
-      var expected = mode === "import" ? null : await backupStore(false);
-      if (mode === "resume" && (!expected || expected.token !== resumeToken)) throw new Error("別タブで保存先が変更されました。設定を確認してください。");
+      var handle = (await window.showOpenFilePicker({
+        startIn: currentFile ? currentFile.handle : "documents",
+        types: [{ description: "Kanban JSON", accept: { "application/json": [".json"] } }]
+      }))[0];
+      if (autoSave && await handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("自動保存の書き込み権限が許可されませんでした。");
       var file = await handle.getFile();
       if (file.size > 10 * 1024 * 1024) throw new Error("ファイルが大きすぎます（上限10MB）。");
       var content = await file.text();
-      var incoming = null;
-      var choice = "overwrite";
-      if (file.size > 0 || mode !== "new") {
-        var validationError = "";
-        try { incoming = validateData(JSON.parse(content)); } catch (error) { validationError = error.message; }
-        if (mode === "import" && validationError) throw new Error(validationError);
-        await withBoardLock(function () { readLatestState(true); });
-        var merged = incoming ? mergeData(state, incoming) : null;
-        document.getElementById("backup-connect-title").textContent = mode === "import" ? "インポートとファイル連携" : "既存ファイルの扱い";
-        elements.backupConnectMessage.textContent = handle.name + (validationError ? " はインポートできません: " + validationError : " から " + merged.added + "件を追加します（同じIDの" + merged.skipped + "件は現在のカードを優先）。");
-        document.getElementById("backup-connect-explanation").textContent = mode === "import"
-          ? "「取り込むだけ」は、このファイルを書き換えず、自動バックアップ先も変更しません。設定済みのバックアップがある場合は継続します。「取り込んで自動バックアップ」は、既存カードとごみ箱も含めた統合後のボード全体でこのファイルを書き換え、以後の変更も自動保存します。"
-          : "インポートでは新しいIDだけを統合します。同じIDは現在のカードを優先します。どちらの操作も、確認後に現在のボードでファイルを書き換え、自動バックアップを開始します。";
-        document.getElementById("backup-connect-import-only").hidden = mode !== "import";
-        document.getElementById("backup-connect-overwrite").hidden = mode === "import";
-        elements.backupConnectImport.textContent = mode === "import" ? "取り込んで、このファイルへ自動バックアップ" : "インポートして開始";
-        elements.backupConnectImport.disabled = !incoming;
-        backupCandidate = handle;
-        elements.backupConnectDialog.showModal();
-        document.getElementById("backup-connect-cancel").focus();
-        choice = await new Promise(function (resolve) { backupConnectResolver = resolve; });
-        if (!choice) { if (mode !== "import") setBackupStatus("このタブでは停止中"); return; }
-        if (choice === "import-only") {
-          if (await updateBoard(function () {
-            merged = mergeData(state, incoming);
-            state = merged.data;
-          }, true)) toast(merged.added + "件を取り込みました。バックアップ先は変更していません。");
-          return;
-        }
-      }
-      connectingDestination = true;
-      stopLocalBackup("接続の開始中");
-      if (mode === "import") expected = await backupStore(false);
-      var next = { handle: handle, token: makeId(), enabled: true };
+      var incoming = validateData(JSON.parse(content));
+      var incomingHash = await hashState(incoming);
       await withBoardLock(async function () {
-        var current = await backupStore(false);
-        if ((current && current.token) !== (expected && expected.token)) throw new Error("別タブで保存先が変更されました。もう一度確認してください。");
-        if (await (await handle.getFile()).text() !== content) throw new Error("確認中にファイルが更新されました。もう一度確認してください。");
         readLatestState(true);
-        if (!storageAvailable) throw new Error("ブラウザへの保存が利用できないため開始できません。");
+        currentFile = await fileSettingsStore(false);
+        openDecision = { token: documentToken, hash: await hashState(state) };
+        fileDirty = currentFile ? Boolean(hasStoredState || state.cards.length) && openDecision.hash !== currentFile.savedHash : state.cards.length > 0;
+      }, true);
+      var choice = "discard";
+      if (fileDirty) {
+        elements.fileUnsavedDialog.showModal();
+        document.getElementById("file-unsaved-cancel").focus();
+        choice = await new Promise(function (resolve) { unsavedResolver = resolve; });
+        if (!choice) return;
+      }
+      await withBoardLock(async function () {
+        readLatestState(true);
+        var current = await fileSettingsStore(false);
+        var currentHash = await hashState(state);
+        if (choice === "saved" ? !current || documentToken !== openDecision.savedToken || currentHash !== current.savedHash : documentToken !== openDecision.token || currentHash !== openDecision.hash) {
+          throw new Error("確認中にボードが変更されました。もう一度開いてください。");
+        }
+        var latestContent = await (await handle.getFile()).text();
+        if (choice === "saved" && await handle.isSameEntry(current.handle)) {
+          content = latestContent;
+          incoming = validateData(JSON.parse(content));
+          incomingHash = await hashState(incoming);
+        }
+        if (latestContent !== content) throw new Error("選択したファイルが更新されました。もう一度開いてください。");
         var previous = state;
-        if (choice === "import") state = mergeData(state, incoming).data;
-        if (!saveState()) { state = previous; throw new Error("ブラウザへの保存に失敗しました。"); }
+        var previousToken = documentToken;
+        var next = { handle: handle, token: makeId(), enabled: autoSave, savedHash: incomingHash, savedAt: null };
+        await fileSettingsStore(true, next);
+        state = incoming;
+        documentToken = next.token;
+        if (!storageAvailable || !saveState()) {
+          state = previous;
+          documentToken = previousToken;
+          await fileSettingsStore(true, current || null);
+          throw new Error("ブラウザへ保存できないため、ボードを置き換えませんでした。");
+        }
+        currentFile = next;
+        autoSaveRunning = autoSave;
         storageDamaged = false;
         elements.storageWarning.hidden = true;
-        // Persist the destination before writing; a failed write stays visibly paused.
-        await backupStore(true, next);
-        backupRecord = next;
-        signalBackupChange();
-        backupRunning = true;
+        window.clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+        signalFileSettingsChange();
       }, true);
       render();
-      await writeBackup();
+      await refreshFileStatus();
+      toast("「" + handle.name + "」を開きました");
     } catch (error) {
-      if (mode === "import" && !connectingDestination) {
-        if (error.name !== "AbortError") toast("インポートできません: " + error.message);
-      } else stopLocalBackup(error.name === "AbortError" ? "このタブでは停止中（選択をキャンセル）" : "開始できません: " + error.message);
+      if (error.name !== "AbortError") toast("開けません: " + error.message);
     } finally {
-      backupBusy = false;
-      setBackupStatus(backupMessage);
-      render();
+      openDecision = null;
+      fileOperationBusy = false;
+      setFileStatus(fileStatusMessage);
     }
   }
 
-  async function initializeBackup() {
+  async function initializeFileAccess() {
     var settingsLoaded = false;
     try {
-      backupSupported = Boolean(window.isSecureContext && window.showSaveFilePicker && window.showOpenFilePicker && locksUsable && window.indexedDB && testStorage());
-      if (!backupSupported) { setBackupStatus("この環境では利用できません（手動エクスポートは利用可能）"); return; }
+      fileAccessSupported = Boolean(new URLSearchParams(window.location.search).get("fileAccess") !== "off" && window.isSecureContext && window.showSaveFilePicker && window.showOpenFilePicker && locksUsable && window.indexedDB && window.crypto && window.crypto.subtle && testStorage());
+      if (!fileAccessSupported) { setFileStatus("ブラウザ内に保存（インポート・エクスポートを利用できます）"); return; }
       await withBoardLock(async function () {
-        backupRecord = await backupStore(false);
+        currentFile = await fileSettingsStore(false);
         settingsLoaded = true;
-        if (!backupRecord) { setBackupStatus("ファイルを作成するか、インポートから既存ファイルと連携できます"); return; }
-        if (!backupRecord.enabled) { setBackupStatus("停止しています。開始するとファイルの内容と権限を確認します"); return; }
+        if (!currentFile) return;
         if (!storageAvailable || storageDamaged || !window.localStorage.getItem(STORAGE_KEY)) {
-          throw new Error("保存データが消失・破損しています。既存のバックアップは書き換えず停止します。インポートで復旧してください。");
-        }
-        readLatestState(false);
-        if (await backupRecord.handle.queryPermission({ mode: "readwrite" }) !== "granted") {
-          setBackupStatus("書き込み権限の確認が必要です。設定の「自動バックアップを開始」から許可してください");
+          if (currentFile.enabled) throw new Error("保存データが消失・破損しています。ファイルは書き換えず停止します。「開く」で復旧してください。");
           return;
         }
-        backupRunning = true;
+        readLatestState(false);
+        // Migrate the existing file handle without changing the JSON file format.
+        if (!currentFile.savedHash) {
+          var file = await currentFile.handle.getFile();
+          if (file.size > 10 * 1024 * 1024) throw new Error("既存ファイルが上限10MBを超えています。");
+          currentFile = Object.assign({}, currentFile, { savedHash: await hashState(validateData(JSON.parse(await file.text()))), savedAt: null });
+          if (!documentToken) documentToken = currentFile.token;
+          await fileSettingsStore(true, currentFile);
+          if (!saveState()) throw new Error("ファイル情報の移行をブラウザへ保存できませんでした。");
+        }
+        if (documentToken !== currentFile.token) throw new Error("保存先とボードの関連付けを確認できません。「開く」で読み直してください。");
+        if (!currentFile.enabled) return;
+        if (await currentFile.handle.queryPermission({ mode: "readwrite" }) !== "granted") {
+          setFileStatus("書き込み権限の確認が必要です。「保存」または自動保存設定から許可してください");
+          return;
+        }
+        autoSaveRunning = true;
       }, true);
-      if (backupRunning) {
-        render();
-        scheduleBackup();
-      }
+      render();
+      await refreshFileStatus();
+      scheduleAutoSave();
     } catch (error) {
-      if (settingsLoaded) await stopBackup("自動再開できません: " + error.message);
+      if (settingsLoaded) await stopAutoSave("自動再開できません: " + error.message);
       else {
-        backupSupported = false;
-        setBackupStatus("設定を読み込めません: " + error.message);
+        fileAccessSupported = false;
+        setFileStatus("設定を読み込めません: " + error.message);
       }
     }
   }
@@ -1166,7 +1275,7 @@
       event.preventDefault();
       dragDropped = true;
       list.classList.remove("is-over");
-      syncStateFromBoard(draggedId);
+      syncStateFromBoard(draggedId, draggedDocumentToken);
     });
   });
 
@@ -1178,7 +1287,7 @@
     await refreshBoard();
     var card = findCard(id);
     if (!card || card.deletedAt !== null || editorSaving) return;
-    originalDraft = { title: card.title, description: card.description, snapshot: JSON.stringify(card) };
+    originalDraft = { title: card.title, description: card.description, snapshot: JSON.stringify(card), documentToken: documentToken };
     elements.cardTitleInput.value = card.title;
     elements.cardDescriptionInput.value = card.description;
     elements.cardConflict.hidden = true;
@@ -1224,20 +1333,6 @@
     })) toast("確認したカードをごみ箱から削除しました");
   });
 
-  elements.trashAllButton.addEventListener("click", async function () {
-    var cards = state.cards.filter(function (card) { return card.deletedAt === null; });
-    document.querySelector(".more-menu").removeAttribute("open");
-    if (!cards.length) return;
-    var accepted = await askConfirm("すべてごみ箱へ移動しますか？", cards.length + "件のカードをボードからごみ箱へ移動します。", "移動する");
-    if (!accepted) return;
-    var selectedIds = new Set(cards.map(function (card) { return card.id; }));
-    if (await updateBoard(function () {
-      var timestamp = now();
-      state.cards.filter(function (card) { return selectedIds.has(card.id) && card.deletedAt === null; })
-        .forEach(function (card) { card.deletedAt = timestamp; card.updatedAt = timestamp; });
-    })) toast("確認したカードをごみ箱へ移動しました");
-  });
-
   elements.confirmOk.addEventListener("click", function () { resolveConfirm(true); });
   elements.confirmCancel.addEventListener("click", function () { resolveConfirm(false); });
   elements.confirmDialog.addEventListener("cancel", function (event) {
@@ -1247,9 +1342,8 @@
 
   elements.exportButton.addEventListener("click", exportBoard);
   elements.importButton.addEventListener("click", function () {
-    if (backupBusy) return;
-    if (backupSupported) connectBackup("import");
-    else elements.importInput.click();
+    if (fileOperationBusy) return;
+    elements.importInput.click();
   });
   elements.importInput.addEventListener("change", async function () {
     await importFromFile(elements.importInput.files[0]);
@@ -1262,46 +1356,75 @@
     try { window.localStorage.setItem(THEME_KEY, next); } catch (error) { /* Theme persistence is optional. */ }
   });
 
-  elements.backupSettingsButton.addEventListener("click", function () {
+  elements.fileSettingsButton.addEventListener("click", function () {
     document.querySelector(".more-menu").removeAttribute("open");
-    elements.backupDialog.showModal();
+    elements.fileSettingsDialog.showModal();
   });
-  elements.backupAction.addEventListener("click", async function () {
-    if (backupBusy || !backupSupported) return;
-    if (!backupRunning) {
-      await connectBackup(backupRecord ? "resume" : "new");
-      return;
+  elements.autoSaveAction.addEventListener("click", async function () {
+    if (fileOperationBusy || !fileAccessSupported || !currentFile) return;
+    fileOperationBusy = true;
+    setFileStatus(fileStatusMessage);
+    try {
+      if (autoSaveRunning) await stopAutoSave("自動保存OFF");
+      else {
+        var token = currentFile.token;
+        if (await currentFile.handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("書き込み権限が許可されませんでした。");
+        await withBoardLock(async function () {
+          if (!window.localStorage.getItem(STORAGE_KEY)) throw new Error("保存データがありません。「開く」で読み直してください。");
+          readLatestState(false);
+          var current = await fileSettingsStore(false);
+          if (!current || current.token !== token || documentToken !== token) throw new Error("別タブでファイルが切り替わりました。");
+          currentFile = Object.assign({}, current, { enabled: true });
+          await fileSettingsStore(true, currentFile);
+          autoSaveRunning = true;
+          signalFileSettingsChange();
+        }, true);
+        await refreshFileStatus();
+        scheduleAutoSave();
+      }
+    } catch (error) { toast("自動保存を開始できません: " + error.message); }
+    finally { fileOperationBusy = false; setFileStatus(fileStatusMessage); }
+  });
+  elements.fileOpenButton.addEventListener("click", function () { elements.fileOpenDialog.showModal(); });
+  document.getElementById("file-open-select").addEventListener("click", function () {
+    elements.fileOpenDialog.close();
+    openFile(elements.fileOpenAuto.checked);
+  });
+  elements.fileSaveButton.addEventListener("click", function () { saveFile(false); });
+  elements.fileSaveAsButton.addEventListener("click", function () {
+    document.querySelector(".more-menu").removeAttribute("open");
+    saveFile(true);
+  });
+  document.getElementById("file-unsaved-cancel").addEventListener("click", function () { resolveUnsaved(null); });
+  document.getElementById("file-unsaved-discard").addEventListener("click", function () { resolveUnsaved("discard"); });
+  elements.fileUnsavedSave.addEventListener("click", async function () {
+    var buttons = [elements.fileUnsavedSave, document.getElementById("file-unsaved-cancel"), document.getElementById("file-unsaved-discard")];
+    buttons.forEach(function (button) { button.disabled = true; });
+    if (openDecision && await saveFile(false, true, openDecision.token)) {
+      openDecision.savedToken = documentToken;
+      resolveUnsaved("saved");
     }
-    backupBusy = true;
-    await stopBackup("停止中");
-    backupBusy = false;
-    setBackupStatus(backupMessage);
+    buttons.forEach(function (button) { button.disabled = false; });
   });
-  document.getElementById("backup-connect-cancel").addEventListener("click", function () { resolveBackupConnect(null); });
-  elements.backupConnectImport.addEventListener("click", function () { resolveBackupConnect("import"); });
-  document.getElementById("backup-connect-import-only").addEventListener("click", function () { resolveBackupConnect("import-only"); });
-  document.getElementById("backup-connect-overwrite").addEventListener("click", function () { resolveBackupConnect("overwrite"); });
-  elements.backupConnectDialog.addEventListener("cancel", function (event) { event.preventDefault(); resolveBackupConnect(null); });
-  installBackdropDismiss(elements.backupDialog, function () { if (!backupBusy) elements.backupDialog.close(); });
+  elements.fileUnsavedDialog.addEventListener("cancel", function (event) { event.preventDefault(); if (!elements.fileUnsavedSave.disabled) resolveUnsaved(null); });
+  installBackdropDismiss(elements.fileSettingsDialog, function () { if (!fileOperationBusy) elements.fileSettingsDialog.close(); });
   window.addEventListener("storage", async function (event) {
     if (event.key === STORAGE_KEY || event.key === null) refreshBoard();
-    if ((event.key === BACKUP_SIGNAL || event.key === null) && backupSupported) {
+    if ((event.key === FILE_SETTINGS_SIGNAL || event.key === null) && fileAccessSupported) {
       try {
         await withBoardLock(async function () {
-          var current = await backupStore(false);
-          if (!current || !backupRecord || current.token !== backupRecord.token) {
-            stopLocalBackup("別タブで設定が変更されました。このタブでは停止中");
-            backupRecord = current;
-            setBackupStatus(backupMessage);
-          }
+          readLatestState(false);
+          await restoreFileRecord();
         });
-      } catch (error) { stopLocalBackup("設定を再取得できません: " + error.message); }
+        await refreshFileStatus();
+        scheduleAutoSave();
+      } catch (error) { stopLocalAutoSave("設定を再取得できません: " + error.message); }
     }
   });
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refreshBoard(); });
   window.addEventListener("pageshow", function (event) { if (event.persisted) refreshBoard(); });
   window.addEventListener("beforeunload", function (event) {
-    if (backupRunning && (backupTimer !== null || backupMessage === "保存中" || backupMessage === "保存待ち")) {
+    if (fileAccessSupported && (fileDirty || fileStatusMessage === "保存中")) {
       event.preventDefault();
       event.returnValue = "";
     }
@@ -1310,5 +1433,5 @@
   initializeTheme();
   loadState();
   render();
-  initializeBackup();
+  initializeFileAccess();
 }());

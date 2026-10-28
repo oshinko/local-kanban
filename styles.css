@@ -96,11 +96,11 @@ summary:focus-visible,
   outline-offset: 2px;
 }
 
-#backup-detail {
+#file-settings-detail {
   overflow-wrap: anywhere;
 }
 
-.backup-actions button,
+.auto-save-actions button,
 .conflict-notice button {
   padding: 7px 10px;
   color: var(--ink);
@@ -110,7 +110,7 @@ summary:focus-visible,
   cursor: pointer;
 }
 
-.backup-actions {
+.auto-save-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -566,7 +566,7 @@ summary:focus-visible,
   text-align: center;
 }
 
-#backup-status {
+#file-status {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
