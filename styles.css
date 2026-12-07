@@ -693,6 +693,7 @@ textarea {
   flex-wrap: wrap;
 }
 
+.lane-move-hint,
 #lane-delete-hint {
   margin: 8px 0 0;
   color: var(--ink-soft);
@@ -824,7 +825,8 @@ kbd {
   border-color: color-mix(in srgb, var(--danger) 28%, transparent);
 }
 
-.danger-button:disabled {
+.danger-button:disabled,
+.move-buttons button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }

@@ -95,14 +95,24 @@
 
   <dialog class="dialog" id="lane-dialog" aria-labelledby="lane-dialog-title">
     <form class="dialog-surface" id="lane-form" novalidate>
-      <h2 id="lane-dialog-title"></h2>
+      <header class="dialog-header">
+        <h2 id="lane-dialog-title"></h2>
+        <button class="dialog-close" id="lane-close-button" type="button" aria-label="入力を確定して閉じる"></button>
+      </header>
       <label class="field-label" for="lane-name-input">レーン名</label>
       <input id="lane-name-input" class="title-input" type="text" maxlength="80" aria-describedby="lane-error" required>
       <p class="field-error" id="lane-error" role="alert" hidden></p>
+      <fieldset class="move-fieldset" id="lane-move-fieldset" hidden>
+        <legend>レーンを並べ替え</legend>
+        <div class="move-buttons">
+          <button id="lane-move-left" type="button">左へ移動</button>
+          <button id="lane-move-right" type="button">右へ移動</button>
+        </div>
+        <p class="lane-move-hint"><span id="lane-position" role="status"></span> 移動は自動保存されます。</p>
+      </fieldset>
       <div class="confirm-actions">
         <button class="danger-button" id="lane-delete-button" type="button" aria-describedby="lane-delete-hint">レーンを削除</button>
-        <button class="secondary-button" type="button" data-dialog-close="lane-dialog">キャンセル</button>
-        <button class="primary-button" id="lane-submit-button" type="submit"></button>
+        <button class="primary-button" id="lane-submit-button" type="submit">追加</button>
       </div>
       <p id="lane-delete-hint" hidden></p>
     </form>
@@ -135,7 +145,7 @@
 
       <fieldset class="move-fieldset">
         <legend>列を移動</legend>
-        <div class="move-buttons"></div>
+        <div class="move-buttons" id="card-move-buttons"></div>
       </fieldset>
 
       <details class="card-info" id="card-info">

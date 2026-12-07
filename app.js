@@ -33,10 +33,14 @@
     laneDialogTitle: document.getElementById("lane-dialog-title"),
     laneNameInput: document.getElementById("lane-name-input"),
     laneError: document.getElementById("lane-error"),
+    laneMoveFieldset: document.getElementById("lane-move-fieldset"),
+    laneMoveLeft: document.getElementById("lane-move-left"),
+    laneMoveRight: document.getElementById("lane-move-right"),
+    lanePosition: document.getElementById("lane-position"),
     laneDeleteButton: document.getElementById("lane-delete-button"),
     laneDeleteHint: document.getElementById("lane-delete-hint"),
     laneSubmitButton: document.getElementById("lane-submit-button"),
-    moveButtons: document.querySelector(".move-buttons"),
+    moveButtons: document.getElementById("card-move-buttons"),
     storageWarning: document.getElementById("storage-warning"),
     trashButton: document.getElementById("trash-button"),
     trashCount: document.getElementById("trash-count"),
@@ -278,10 +282,19 @@
     elements.laneDeleteButton.disabled = !lane || Boolean(reason);
     elements.laneDeleteHint.hidden = !reason;
     elements.laneDeleteHint.textContent = reason;
-    elements.laneSubmitButton.textContent = lane ? "名前を変更" : "追加";
+    elements.laneSubmitButton.hidden = Boolean(lane);
+    renderLanePosition();
     elements.laneDialog.showModal();
     elements.laneNameInput.focus();
     elements.laneNameInput.select();
+  }
+
+  function confirmLaneAndClose() {
+    if (editingLaneId === null && !elements.laneNameInput.value.trim()) {
+      elements.laneDialog.close();
+      return;
+    }
+    commitLaneEditor(false);
   }
 
   function commitLaneEditor(remove) {
@@ -304,29 +317,61 @@
       return;
     }
 
-    var previousLanes = state.lanes;
+    var lanes;
     var focusId;
     if (remove) {
-      var index = previousLanes.indexOf(lane);
-      focusId = (previousLanes[index + 1] || previousLanes[index - 1]).id;
-      state.lanes = previousLanes.filter(function (item) { return item !== lane; });
+      var index = state.lanes.indexOf(lane);
+      focusId = (state.lanes[index + 1] || state.lanes[index - 1]).id;
+      lanes = state.lanes.filter(function (item) { return item !== lane; });
     } else if (lane) {
       focusId = lane.id;
-      state.lanes = previousLanes.map(function (item) { return item === lane ? { id: lane.id, name: name } : item; });
+      lanes = state.lanes.map(function (item) { return item === lane ? { id: lane.id, name: name } : item; });
     } else {
       focusId = makeId();
-      state.lanes = previousLanes.concat({ id: focusId, name: name });
+      lanes = state.lanes.concat({ id: focusId, name: name });
     }
-    if (storageAvailable && !saveState()) {
-      state.lanes = previousLanes;
-      elements.laneError.textContent = "ブラウザへの保存に失敗しました。レーンの変更は確定していません。";
-      elements.laneError.hidden = false;
-      return;
-    }
+    if (!saveLaneChanges(lanes)) return;
     elements.laneDialog.close();
     render();
     var focusedLane = Array.from(elements.board.children).find(function (section) { return section.dataset.status === focusId; });
     focusedLane.querySelector(".lane-edit-button").focus();
+  }
+
+  function saveLaneChanges(lanes) {
+    var previousLanes = state.lanes;
+    state.lanes = lanes;
+    if (storageAvailable && !saveState()) {
+      state.lanes = previousLanes;
+      elements.laneError.textContent = "ブラウザへの保存に失敗しました。レーンの変更は確定していません。";
+      elements.laneError.hidden = false;
+      return false;
+    }
+    return true;
+  }
+
+  function renderLanePosition() {
+    var index = state.lanes.indexOf(findLane(editingLaneId));
+    elements.laneMoveFieldset.hidden = index === -1;
+    elements.laneMoveLeft.disabled = index <= 0;
+    elements.laneMoveRight.disabled = index === -1 || index === state.lanes.length - 1;
+    elements.lanePosition.textContent = index === -1 ? "" : "左から" + (index + 1) + "番目（全" + state.lanes.length + "列）";
+  }
+
+  function moveLane(offset) {
+    var index = state.lanes.indexOf(findLane(editingLaneId));
+    var destination = index + offset;
+    if (index === -1 || destination < 0 || destination >= state.lanes.length) return;
+
+    var focusedButton = document.activeElement;
+    var lanes = state.lanes.slice();
+    lanes[index] = lanes[destination];
+    lanes[destination] = state.lanes[index];
+    if (!saveLaneChanges(lanes)) return;
+    elements.laneError.hidden = true;
+    elements.laneNameInput.removeAttribute("aria-invalid");
+    render();
+    if (focusedButton === elements.laneMoveLeft && focusedButton.disabled) elements.laneMoveRight.focus();
+    if (focusedButton === elements.laneMoveRight && focusedButton.disabled) elements.laneMoveLeft.focus();
   }
 
   function createCardNode(card) {
@@ -382,6 +427,7 @@
       count.setAttribute("aria-label", cards.length + "件");
     });
     elements.laneAddButton.disabled = state.lanes.length >= MAX_LANES;
+    if (elements.laneDialog.open) renderLanePosition();
 
     var trashLength = trashedCards().length;
     elements.trashCount.textContent = String(trashLength);
@@ -931,10 +977,11 @@
     event.preventDefault();
     commitLaneEditor(false);
   });
+  document.getElementById("lane-close-button").addEventListener("click", confirmLaneAndClose);
   elements.laneDeleteButton.addEventListener("click", function () { commitLaneEditor(true); });
-  installBackdropDismiss(elements.laneDialog, function () {
-    elements.laneDialog.close();
-  });
+  elements.laneMoveLeft.addEventListener("click", function () { moveLane(-1); });
+  elements.laneMoveRight.addEventListener("click", function () { moveLane(1); });
+  installBackdropDismiss(elements.laneDialog, confirmLaneAndClose);
 
   elements.cardTitleInput.addEventListener("input", clearTitleError);
   elements.cardCloseButton.addEventListener("click", function () { commitCardEditor(); });
