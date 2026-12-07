@@ -102,6 +102,11 @@
       <label class="field-label" for="lane-name-input">レーン名</label>
       <input id="lane-name-input" class="title-input" type="text" maxlength="80" aria-describedby="lane-error" required>
       <p class="field-error" id="lane-error" role="alert" hidden></p>
+      <label class="field-label" for="lane-color-select">レーンの色</label>
+      <div class="lane-color-control">
+        <span class="lane-dot" id="lane-color-swatch" aria-hidden="true"></span>
+        <select id="lane-color-select"></select>
+      </div>
       <fieldset class="move-fieldset" id="lane-move-fieldset" hidden>
         <legend>レーンを並べ替え</legend>
         <div class="move-buttons">

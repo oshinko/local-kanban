@@ -6,10 +6,19 @@
   var DATA_VERSION = "0.1";
   var MAX_LANES = 10;
   var MAX_LANE_NAME_LENGTH = 80;
+  var DEFAULT_LANE_COLOR = "#e5845c";
+  var LANE_COLORS = new Map([
+    [DEFAULT_LANE_COLOR, { label: "オレンジ", token: "todo" }],
+    ["#4f83b6", { label: "青", token: "doing" }],
+    ["#5a967a", { label: "緑", token: "done" }],
+    ["#9776bd", { label: "紫", token: "lane-purple" }],
+    ["#c3963e", { label: "黄", token: "lane-yellow" }],
+    ["#80909e", { label: "グレー", token: "lane-gray" }]
+  ]);
   var DEFAULT_LANES = [
-    { id: "todo", name: "ToDo" },
-    { id: "doing", name: "Doing" },
-    { id: "done", name: "Done" }
+    { id: "todo", name: "ToDo", color: DEFAULT_LANE_COLOR },
+    { id: "doing", name: "Doing", color: "#4f83b6" },
+    { id: "done", name: "Done", color: "#5a967a" }
   ];
 
   var state = { version: DATA_VERSION, lanes: DEFAULT_LANES.slice(), cards: [] };
@@ -32,6 +41,8 @@
     laneForm: document.getElementById("lane-form"),
     laneDialogTitle: document.getElementById("lane-dialog-title"),
     laneNameInput: document.getElementById("lane-name-input"),
+    laneColorSelect: document.getElementById("lane-color-select"),
+    laneColorSwatch: document.getElementById("lane-color-swatch"),
     laneError: document.getElementById("lane-error"),
     laneMoveFieldset: document.getElementById("lane-move-fieldset"),
     laneMoveLeft: document.getElementById("lane-move-left"),
@@ -145,7 +156,12 @@
         throw new Error((index + 1) + "列目のレーンIDまたは名前が正しくありません。");
       }
       laneIds.add(lane.id);
-      return { id: lane.id, name: lane.name.trim() };
+      var color = typeof lane.color === "string" ? lane.color.toLowerCase() : lane.color;
+      if (!Object.hasOwn(lane, "color")) {
+        color = DEFAULT_LANES.find(function (item) { return item.id === lane.id; })?.color || DEFAULT_LANE_COLOR;
+      }
+      if (!LANE_COLORS.has(color)) throw new Error((index + 1) + "列目のレーンの色が正しくありません。");
+      return { id: lane.id, name: lane.name.trim(), color: color };
     });
     if (!Array.isArray(input.cards)) {
       throw new Error("カードの一覧が正しくありません。");
@@ -259,6 +275,12 @@
     return state.lanes.find(function (lane) { return lane.id === id; });
   }
 
+  function applyLaneColor(element, color) {
+    var token = LANE_COLORS.get(color).token;
+    element.style.setProperty("--accent", "var(--" + token + ")");
+    element.style.setProperty("--accent-soft", "var(--" + token + "-soft)");
+  }
+
   function laneDeletionReason(id) {
     if (state.lanes.length === 1) return "レーンは1列以上必要です。";
     if (state.cards.some(function (card) { return card.status === id && card.deletedAt === null; })) {
@@ -276,6 +298,8 @@
     var reason = lane ? laneDeletionReason(lane.id) : "";
     elements.laneDialogTitle.textContent = lane ? "レーンを編集" : "レーンを追加";
     elements.laneNameInput.value = lane ? lane.name : "";
+    elements.laneColorSelect.value = lane ? lane.color : DEFAULT_LANE_COLOR;
+    applyLaneColor(elements.laneColorSwatch, elements.laneColorSelect.value);
     elements.laneNameInput.removeAttribute("aria-invalid");
     elements.laneError.hidden = true;
     elements.laneDeleteButton.hidden = !lane;
@@ -319,16 +343,17 @@
 
     var lanes;
     var focusId;
+    var color = elements.laneColorSelect.value;
     if (remove) {
       var index = state.lanes.indexOf(lane);
       focusId = (state.lanes[index + 1] || state.lanes[index - 1]).id;
       lanes = state.lanes.filter(function (item) { return item !== lane; });
     } else if (lane) {
       focusId = lane.id;
-      lanes = state.lanes.map(function (item) { return item === lane ? { id: lane.id, name: name } : item; });
+      lanes = state.lanes.map(function (item) { return item === lane ? { id: lane.id, name: name, color: color } : item; });
     } else {
       focusId = makeId();
-      lanes = state.lanes.concat({ id: focusId, name: name });
+      lanes = state.lanes.concat({ id: focusId, name: name, color: color });
     }
     if (!saveLaneChanges(lanes)) return;
     elements.laneDialog.close();
@@ -412,6 +437,7 @@
     });
     state.lanes.forEach(function (lane, index) {
       var section = laneNodes.get(lane.id) || createLaneNode(lane.id);
+      applyLaneColor(section, lane.color);
       if (section !== elements.board.children[index]) elements.board.insertBefore(section, elements.board.children[index] || null);
       var title = section.querySelector("h2");
       title.textContent = lane.name;
@@ -851,7 +877,8 @@
     var cards = current.cards.map(function (card) { return Object.assign({}, card); });
     var hasDefaultLanes = function (data) {
       return data.lanes.length === DEFAULT_LANES.length && data.lanes.every(function (lane, index) {
-        return lane.id === DEFAULT_LANES[index].id && lane.name === DEFAULT_LANES[index].name;
+        var initial = DEFAULT_LANES[index];
+        return lane.id === initial.id && lane.name === initial.name && lane.color === initial.color;
       });
     };
     var knownIds = new Set(cards.map(function (card) { return card.id; }));
@@ -944,7 +971,6 @@
   function createLaneNode(id) {
     var section = elements.laneTemplate.content.firstElementChild.cloneNode(true);
     section.dataset.status = id;
-    if (id === "doing" || id === "done") section.classList.add("lane-" + id);
     var list = section.querySelector(".card-list");
     list.dataset.list = id;
     section.querySelector(".add-card-button").addEventListener("click", function () { openAddForm(list); });
@@ -973,6 +999,15 @@
   }
 
   elements.laneAddButton.addEventListener("click", function () { openLaneEditor(null); });
+  LANE_COLORS.forEach(function (preset, color) {
+    var option = document.createElement("option");
+    option.value = color;
+    option.textContent = preset.label;
+    elements.laneColorSelect.appendChild(option);
+  });
+  elements.laneColorSelect.addEventListener("change", function () {
+    applyLaneColor(elements.laneColorSwatch, elements.laneColorSelect.value);
+  });
   elements.laneForm.addEventListener("submit", function (event) {
     event.preventDefault();
     commitLaneEditor(false);
