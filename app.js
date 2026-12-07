@@ -883,7 +883,7 @@
     var date = new Date();
     var localDate = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
     link.href = url;
-    link.download = "kanban-backup-" + localDate + ".json";
+    link.download = "local-kanban-" + localDate + ".json";
     document.body.appendChild(link);
     link.click();
     link.remove();
