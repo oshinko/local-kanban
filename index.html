@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="ブラウザだけで使える、シンプルな3列Kanbanボード">
+  <meta name="description" content="ブラウザだけで使える、シンプルなKanbanボード">
   <title>Local Kanban</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
@@ -34,7 +34,7 @@
       <span class="brand-mark" aria-hidden="true">K</span>
       <div>
         <h1>Local Kanban</h1>
-        <p>付箋を、3つの箱へ。</p>
+        <p>付箋を、レーンに。</p>
       </div>
     </div>
 
@@ -49,6 +49,9 @@
       </button>
       <button class="toolbar-button" id="import-button" type="button">
         <span aria-hidden="true">↑</span><span>インポート</span>
+      </button>
+      <button class="toolbar-button" id="lane-add-button" type="button" title="レーンを追加（最大10列）">
+        <span aria-hidden="true">＋</span><span>レーンを追加</span>
       </button>
       <button class="toolbar-button icon-button" id="theme-button" type="button" aria-label="ダークモードに切り替える" title="テーマを切り替える">
         <span id="theme-icon" aria-hidden="true">☾</span>
@@ -68,43 +71,7 @@
   </div>
 
   <main id="board" class="board-shell">
-    <div class="board" aria-label="Kanbanボード">
-      <section class="lane lane-todo" data-status="todo" aria-labelledby="todo-title">
-        <header class="lane-header">
-          <div>
-            <span class="lane-dot" aria-hidden="true"></span>
-            <h2 id="todo-title">ToDo</h2>
-          </div>
-          <span class="lane-count" data-count="todo" aria-label="0件">0</span>
-        </header>
-        <div class="card-list" data-list="todo" role="list"></div>
-        <button class="add-card-button" data-add="todo" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
-      </section>
-
-      <section class="lane lane-doing" data-status="doing" aria-labelledby="doing-title">
-        <header class="lane-header">
-          <div>
-            <span class="lane-dot" aria-hidden="true"></span>
-            <h2 id="doing-title">Doing</h2>
-          </div>
-          <span class="lane-count" data-count="doing" aria-label="0件">0</span>
-        </header>
-        <div class="card-list" data-list="doing" role="list"></div>
-        <button class="add-card-button" data-add="doing" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
-      </section>
-
-      <section class="lane lane-done" data-status="done" aria-labelledby="done-title">
-        <header class="lane-header">
-          <div>
-            <span class="lane-dot" aria-hidden="true"></span>
-            <h2 id="done-title">Done</h2>
-          </div>
-          <span class="lane-count" data-count="done" aria-label="0件">0</span>
-        </header>
-        <div class="card-list" data-list="done" role="list"></div>
-        <button class="add-card-button" data-add="done" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
-      </section>
-    </div>
+    <div class="board" aria-label="Kanbanボード"></div>
   </main>
 
   <footer class="app-footer">
@@ -112,6 +79,34 @@
   </footer>
 
   <input id="import-input" type="file" accept="application/json,.json" hidden>
+
+  <template id="lane-template">
+    <section class="lane">
+      <header class="lane-header">
+        <span class="lane-dot" aria-hidden="true"></span>
+        <h2></h2>
+        <span class="lane-count"></span>
+        <button class="toolbar-button lane-edit-button" type="button" title="レーンを編集"><span aria-hidden="true">✎</span></button>
+      </header>
+      <div class="card-list" role="list"></div>
+      <button class="add-card-button" type="button"><span aria-hidden="true">＋</span> カードを追加</button>
+    </section>
+  </template>
+
+  <dialog class="dialog" id="lane-dialog" aria-labelledby="lane-dialog-title">
+    <form class="dialog-surface" id="lane-form" novalidate>
+      <h2 id="lane-dialog-title"></h2>
+      <label class="field-label" for="lane-name-input">レーン名</label>
+      <input id="lane-name-input" class="title-input" type="text" maxlength="80" aria-describedby="lane-error" required>
+      <p class="field-error" id="lane-error" role="alert" hidden></p>
+      <div class="confirm-actions">
+        <button class="danger-button" id="lane-delete-button" type="button" aria-describedby="lane-delete-hint">レーンを削除</button>
+        <button class="secondary-button" type="button" data-dialog-close="lane-dialog">キャンセル</button>
+        <button class="primary-button" id="lane-submit-button" type="submit"></button>
+      </div>
+      <p id="lane-delete-hint" hidden></p>
+    </form>
+  </dialog>
 
   <template id="card-template">
     <article class="card" draggable="true" role="listitem" tabindex="0">
@@ -140,11 +135,7 @@
 
       <fieldset class="move-fieldset">
         <legend>列を移動</legend>
-        <div class="move-buttons">
-          <button data-move="todo" type="button">ToDoへ</button>
-          <button data-move="doing" type="button">Doingへ</button>
-          <button data-move="done" type="button">Doneへ</button>
-        </div>
+        <div class="move-buttons"></div>
       </fieldset>
 
       <details class="card-info" id="card-info">

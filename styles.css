@@ -270,7 +270,8 @@ summary:focus-visible,
 
 .board {
   display: grid;
-  grid-template-columns: repeat(3, minmax(250px, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(250px, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(14px, 2vw, 24px);
   width: 100%;
@@ -308,19 +309,20 @@ summary:focus-visible,
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 9px;
   min-height: 35px;
   margin-bottom: 12px;
   padding: 0 4px;
 }
 
-.lane-header > div {
-  display: flex;
-  align-items: center;
-  gap: 9px;
+.lane-edit-button {
+  width: 38px;
+  flex: 0 0 38px;
+  font-size: 18px;
 }
 
 .lane-dot {
+  flex-shrink: 0;
   width: 9px;
   height: 9px;
   background: var(--accent);
@@ -329,6 +331,11 @@ summary:focus-visible,
 }
 
 .lane h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin: 0;
   font-size: 16px;
   letter-spacing: 0.01em;
@@ -677,11 +684,19 @@ textarea {
   gap: 7px;
 }
 
-.move-buttons button[aria-current="true"] {
-  color: var(--surface);
-  background: var(--ink);
-  border-color: var(--ink);
-  cursor: default;
+.move-buttons button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+#lane-form .confirm-actions {
+  flex-wrap: wrap;
+}
+
+#lane-delete-hint {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
 
 .card-info {
@@ -901,7 +916,7 @@ kbd {
   }
 
   .board {
-    grid-template-columns: repeat(3, minmax(82vw, 82vw));
+    grid-auto-columns: 82vw;
     gap: 12px;
     width: max-content;
   }

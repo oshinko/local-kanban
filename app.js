@@ -3,11 +3,17 @@
 
   var STORAGE_KEY = "simple-kanban:data";
   var THEME_KEY = "simple-kanban:theme";
-  var DATA_VERSION = 1;
-  var STATUSES = ["todo", "doing", "done"];
-  var STATUS_LABELS = { todo: "ToDo", doing: "Doing", done: "Done" };
+  var DATA_VERSION = "0.1";
+  var MAX_LANES = 10;
+  var MAX_LANE_NAME_LENGTH = 80;
+  var DEFAULT_LANES = [
+    { id: "todo", name: "ToDo" },
+    { id: "doing", name: "Doing" },
+    { id: "done", name: "Done" }
+  ];
 
-  var state = { version: DATA_VERSION, cards: [] };
+  var state = { version: DATA_VERSION, lanes: DEFAULT_LANES.slice(), cards: [] };
+  var editingLaneId = null;
   var storageAvailable = false;
   var activeCardId = null;
   var originalDraft = null;
@@ -19,6 +25,18 @@
   var suppressClickId = null;
 
   var elements = {
+    board: document.querySelector(".board"),
+    laneTemplate: document.getElementById("lane-template"),
+    laneAddButton: document.getElementById("lane-add-button"),
+    laneDialog: document.getElementById("lane-dialog"),
+    laneForm: document.getElementById("lane-form"),
+    laneDialogTitle: document.getElementById("lane-dialog-title"),
+    laneNameInput: document.getElementById("lane-name-input"),
+    laneError: document.getElementById("lane-error"),
+    laneDeleteButton: document.getElementById("lane-delete-button"),
+    laneDeleteHint: document.getElementById("lane-delete-hint"),
+    laneSubmitButton: document.getElementById("lane-submit-button"),
+    moveButtons: document.querySelector(".move-buttons"),
     storageWarning: document.getElementById("storage-warning"),
     trashButton: document.getElementById("trash-button"),
     trashCount: document.getElementById("trash-count"),
@@ -91,29 +109,40 @@
     }
   }
 
-  function normalizeOrders(cards) {
-    STATUSES.forEach(function (status) {
+  function normalizeOrders(cards, lanes) {
+    lanes.forEach(function (lane) {
       cards
-        .filter(function (card) { return card.deletedAt === null && card.status === status; })
+        .filter(function (card) { return card.deletedAt === null && card.status === lane.id; })
         .sort(function (a, b) { return a.order - b.order; })
         .forEach(function (card, index) { card.order = index; });
     });
     return cards;
   }
 
+  function isValidLaneName(name) {
+    return name.length > 0 && name.length <= MAX_LANE_NAME_LENGTH && !/[\r\n]/.test(name);
+  }
+
   function validateData(input) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new Error("データ全体の形式が正しくありません。");
     }
-    if (!Number.isInteger(input.version)) {
-      throw new Error("データのバージョンがありません。");
+    if (input.version !== DATA_VERSION && !(Number.isInteger(input.version) && input.version > 0)) {
+      throw new Error("対応していないバージョンのJSONファイルです。");
     }
-    if (input.version > DATA_VERSION) {
-      throw new Error("このアプリより新しい形式のJSONファイルです。");
+    var sourceLanes = Object.hasOwn(input, "lanes") ? input.lanes : DEFAULT_LANES;
+    if (!Array.isArray(sourceLanes) || sourceLanes.length < 1 || sourceLanes.length > MAX_LANES) {
+      throw new Error("レーンの一覧は1〜" + MAX_LANES + "列で指定してください。");
     }
-    if (input.version < 1) {
-      throw new Error("対応していない古い形式のJSONファイルです。");
-    }
+    var laneIds = new Set();
+    var lanes = sourceLanes.map(function (lane, index) {
+      if (!lane || typeof lane.id !== "string" || !lane.id.trim() || laneIds.has(lane.id) ||
+          typeof lane.name !== "string" || !isValidLaneName(lane.name.trim())) {
+        throw new Error((index + 1) + "列目のレーンIDまたは名前が正しくありません。");
+      }
+      laneIds.add(lane.id);
+      return { id: lane.id, name: lane.name.trim() };
+    });
     if (!Array.isArray(input.cards)) {
       throw new Error("カードの一覧が正しくありません。");
     }
@@ -137,7 +166,7 @@
       if (source.description !== undefined && typeof source.description !== "string") {
         throw new Error(position + "件目の説明が正しくありません。");
       }
-      if (STATUSES.indexOf(source.status) === -1) {
+      if (!laneIds.has(source.status)) {
         throw new Error(position + "件目の列が正しくありません。");
       }
       if (!Number.isInteger(source.order) || source.order < 0) {
@@ -161,7 +190,7 @@
       };
     });
 
-    return { version: DATA_VERSION, cards: normalizeOrders(cards) };
+    return { version: DATA_VERSION, lanes: lanes, cards: normalizeOrders(cards, lanes) };
   }
 
   function loadState() {
@@ -182,7 +211,7 @@
   }
 
   function saveState() {
-    normalizeOrders(state.cards);
+    normalizeOrders(state.cards, state.lanes);
     if (!storageAvailable) {
       return false;
     }
@@ -222,6 +251,84 @@
     return state.cards.find(function (card) { return card.id === id; });
   }
 
+  function findLane(id) {
+    return state.lanes.find(function (lane) { return lane.id === id; });
+  }
+
+  function laneDeletionReason(id) {
+    if (state.lanes.length === 1) return "レーンは1列以上必要です。";
+    if (state.cards.some(function (card) { return card.status === id && card.deletedAt === null; })) {
+      return "カードを移動すると、このレーンを削除できます。";
+    }
+    if (state.cards.some(function (card) { return card.status === id; })) {
+      return "このレーンに復元できるカードがごみ箱に残っています。";
+    }
+    return "";
+  }
+
+  function openLaneEditor(lane) {
+    if (activeAddFinisher) activeAddFinisher(true);
+    editingLaneId = lane ? lane.id : null;
+    var reason = lane ? laneDeletionReason(lane.id) : "";
+    elements.laneDialogTitle.textContent = lane ? "レーンを編集" : "レーンを追加";
+    elements.laneNameInput.value = lane ? lane.name : "";
+    elements.laneNameInput.removeAttribute("aria-invalid");
+    elements.laneError.hidden = true;
+    elements.laneDeleteButton.hidden = !lane;
+    elements.laneDeleteButton.disabled = !lane || Boolean(reason);
+    elements.laneDeleteHint.hidden = !reason;
+    elements.laneDeleteHint.textContent = reason;
+    elements.laneSubmitButton.textContent = lane ? "名前を変更" : "追加";
+    elements.laneDialog.showModal();
+    elements.laneNameInput.focus();
+    elements.laneNameInput.select();
+  }
+
+  function commitLaneEditor(remove) {
+    if (remove && editingLaneId === null) return;
+    var name = elements.laneNameInput.value.trim();
+    var lane = findLane(editingLaneId);
+    var reason = "";
+    if (editingLaneId && !lane) reason = "対象のレーンが見つかりません。レーン編集を開き直してください。";
+    else if (remove && lane) reason = laneDeletionReason(lane.id);
+    else if (!lane && state.lanes.length >= MAX_LANES) reason = "レーンは" + MAX_LANES + "列までです。";
+    elements.laneNameInput.removeAttribute("aria-invalid");
+    if (!remove && !isValidLaneName(name)) {
+      reason = "レーン名を1〜" + MAX_LANE_NAME_LENGTH + "文字で入力してください。";
+      elements.laneNameInput.setAttribute("aria-invalid", "true");
+      elements.laneNameInput.focus();
+    }
+    if (reason) {
+      elements.laneError.textContent = reason;
+      elements.laneError.hidden = false;
+      return;
+    }
+
+    var previousLanes = state.lanes;
+    var focusId;
+    if (remove) {
+      var index = previousLanes.indexOf(lane);
+      focusId = (previousLanes[index + 1] || previousLanes[index - 1]).id;
+      state.lanes = previousLanes.filter(function (item) { return item !== lane; });
+    } else if (lane) {
+      focusId = lane.id;
+      state.lanes = previousLanes.map(function (item) { return item === lane ? { id: lane.id, name: name } : item; });
+    } else {
+      focusId = makeId();
+      state.lanes = previousLanes.concat({ id: focusId, name: name });
+    }
+    if (storageAvailable && !saveState()) {
+      state.lanes = previousLanes;
+      elements.laneError.textContent = "ブラウザへの保存に失敗しました。レーンの変更は確定していません。";
+      elements.laneError.hidden = false;
+      return;
+    }
+    elements.laneDialog.close();
+    render();
+    var focusedLane = Array.from(elements.board.children).find(function (section) { return section.dataset.status === focusId; });
+    focusedLane.querySelector(".lane-edit-button").focus();
+  }
+
   function createCardNode(card) {
     var node = elements.cardTemplate.content.firstElementChild.cloneNode(true);
     node.dataset.id = card.id;
@@ -252,15 +359,29 @@
   }
 
   function render() {
-    STATUSES.forEach(function (status) {
-      var list = document.querySelector('[data-list="' + status + '"]');
-      var cards = activeCards(status);
+    var laneNodes = new Map(Array.from(elements.board.children, function (section) {
+      return [section.dataset.status, section];
+    }));
+    laneNodes.forEach(function (section, id) {
+      if (!findLane(id)) section.remove();
+    });
+    state.lanes.forEach(function (lane, index) {
+      var section = laneNodes.get(lane.id) || createLaneNode(lane.id);
+      if (section !== elements.board.children[index]) elements.board.insertBefore(section, elements.board.children[index] || null);
+      var title = section.querySelector("h2");
+      title.textContent = lane.name;
+      title.title = lane.name;
+      section.setAttribute("aria-label", lane.name);
+      section.querySelector(".lane-edit-button").setAttribute("aria-label", "レーンを編集: " + lane.name);
+      var list = section.querySelector(".card-list");
+      var cards = activeCards(lane.id);
       list.replaceChildren();
       cards.forEach(function (card) { list.appendChild(createCardNode(card)); });
-      var count = document.querySelector('[data-count="' + status + '"]');
+      var count = section.querySelector(".lane-count");
       count.textContent = String(cards.length);
       count.setAttribute("aria-label", cards.length + "件");
     });
+    elements.laneAddButton.disabled = state.lanes.length >= MAX_LANES;
 
     var trashLength = trashedCards().length;
     elements.trashCount.textContent = String(trashLength);
@@ -270,9 +391,9 @@
     if (elements.trashDialog.open) renderTrash();
   }
 
-  function openAddForm(status) {
+  function openAddForm(list) {
     if (activeAddFinisher) activeAddFinisher(true);
-    var list = document.querySelector('[data-list="' + status + '"]');
+    var status = list.dataset.list;
 
     var form = document.createElement("form");
     form.className = "inline-add";
@@ -286,7 +407,7 @@
       if (finished) return;
       if (activeAddFinisher === finish) activeAddFinisher = null;
       var title = input.value.trim();
-      if (shouldCreate && title) {
+      if (shouldCreate && title && findLane(status)) {
         finished = true;
         var timestamp = now();
         state.cards.push({
@@ -339,11 +460,15 @@
     elements.cardIdInput.value = card.id;
     elements.cardInfo.open = false;
     clearTitleError();
-    document.querySelectorAll("[data-move]").forEach(function (button) {
-      var isCurrent = button.dataset.move === card.status;
-      button.disabled = isCurrent;
-      button.setAttribute("aria-current", String(isCurrent));
-    });
+    var destinations = state.lanes.filter(function (lane) { return lane.id !== card.status; });
+    elements.moveButtons.replaceChildren(...destinations.map(function (lane) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = lane.name + "へ";
+      button.addEventListener("click", function () { commitCardEditor(lane.id); });
+      return button;
+    }));
+    elements.moveButtons.parentElement.hidden = destinations.length === 0;
     elements.cardDialog.showModal();
     elements.cardTitleInput.focus();
     elements.cardTitleInput.select();
@@ -357,6 +482,8 @@
   function commitCardEditor(destination) {
     var card = findCard(activeCardId);
     if (!card) return false;
+    var destinationLane = destination ? findLane(destination) : null;
+    if (destination && !destinationLane) return false;
     var title = elements.cardTitleInput.value.trim();
     if (!title) {
       elements.titleError.hidden = false;
@@ -378,7 +505,7 @@
     activeCardId = null;
     originalDraft = null;
     render();
-    if (destination) toast("「" + STATUS_LABELS[destination] + "」へ移動しました");
+    if (destinationLane) toast("「" + destinationLane.name + "」へ移動しました");
     return true;
   }
 
@@ -411,7 +538,7 @@
     saveState();
     render();
     renderTrash();
-    toast("「" + STATUS_LABELS[card.status] + "」へ復元しました");
+    toast("「" + findLane(card.status).name + "」へ復元しました");
   }
 
   function formatDate(value) {
@@ -445,7 +572,7 @@
       title.textContent = card.title;
       var meta = document.createElement("p");
       meta.className = "trash-item-meta";
-      meta.textContent = formatDate(card.deletedAt) + " に削除 · " + STATUS_LABELS[card.status];
+      meta.textContent = formatDate(card.deletedAt) + " に削除 · " + findLane(card.status).name;
       content.append(title, meta);
 
       var info = document.createElement("details");
@@ -658,7 +785,7 @@
   }
 
   function exportBoard() {
-    normalizeOrders(state.cards);
+    normalizeOrders(state.cards, state.lanes);
     var content = JSON.stringify(state, null, 2);
     var blob = new Blob([content], { type: "application/json;charset=utf-8" });
     var url = URL.createObjectURL(blob);
@@ -676,28 +803,37 @@
 
   function mergeData(current, incoming) {
     var cards = current.cards.map(function (card) { return Object.assign({}, card); });
-    normalizeOrders(cards);
+    var hasDefaultLanes = function (data) {
+      return data.lanes.length === DEFAULT_LANES.length && data.lanes.every(function (lane, index) {
+        return lane.id === DEFAULT_LANES[index].id && lane.name === DEFAULT_LANES[index].name;
+      });
+    };
     var knownIds = new Set(cards.map(function (card) { return card.id; }));
-    var nextOrders = {};
-    STATUSES.forEach(function (status) {
-      nextOrders[status] = cards.filter(function (card) {
-        return card.status === status && card.deletedAt === null;
-      }).length;
-    });
-    var added = 0;
-    var skipped = 0;
-    incoming.cards.slice().sort(function (a, b) { return a.order - b.order; }).forEach(function (source) {
-      if (knownIds.has(source.id)) {
-        skipped++;
-        return;
-      }
+    var additions = incoming.cards.filter(function (card) { return !knownIds.has(card.id); });
+    var usedLaneIds = new Set(additions.map(function (card) { return card.status; }));
+    var knownLaneIds = new Set(current.lanes.map(function (lane) { return lane.id; }));
+    var restoreLanes = cards.length === 0 && hasDefaultLanes(current) && !hasDefaultLanes(incoming);
+    var lanes = restoreLanes ? incoming.lanes : current.lanes.concat(incoming.lanes.filter(function (lane) {
+      return usedLaneIds.has(lane.id) && !knownLaneIds.has(lane.id);
+    }));
+    if (lanes.length > MAX_LANES) throw new Error("インポートするとレーンが" + MAX_LANES + "列を超えます。");
+    var nextOrders = new Map(lanes.map(function (lane) {
+      return [lane.id, cards.filter(function (card) { return card.status === lane.id && card.deletedAt === null; }).length];
+    }));
+    additions.sort(function (a, b) { return a.order - b.order; }).forEach(function (source) {
       var card = Object.assign({}, source);
-      if (card.deletedAt === null) card.order = nextOrders[card.status]++;
+      if (card.deletedAt === null) {
+        card.order = nextOrders.get(card.status);
+        nextOrders.set(card.status, card.order + 1);
+      }
       cards.push(card);
-      knownIds.add(card.id);
-      added++;
     });
-    return { data: { version: DATA_VERSION, cards: cards }, added: added, skipped: skipped };
+    return {
+      data: { version: DATA_VERSION, lanes: lanes, cards: cards },
+      added: additions.length,
+      skipped: incoming.cards.length - additions.length,
+      lanesChanged: restoreLanes || lanes.length !== current.lanes.length
+    };
   }
 
   async function importFromFile(file) {
@@ -709,13 +845,14 @@
     try {
       var incoming = validateData(JSON.parse(await file.text()));
       var merged = mergeData(state, incoming);
-      if (!merged.added) {
+      if (!merged.added && !merged.lanesChanged) {
         toast("追加するカードはありません（重複 " + merged.skipped + "件）");
         return;
       }
       var accepted = await askConfirm(
-        "カードをインポートしますか？",
-        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップし、現在の内容を保持します。",
+        "ボードをインポートしますか？",
+        merged.added + "件を追加します（ごみ箱のカードを含む）。同じIDの" + merged.skipped + "件はスキップします。" +
+          (merged.lanesChanged ? " レーン構成も更新します。" : ""),
         "インポートする"
       );
       if (!accepted) return;
@@ -758,11 +895,14 @@
     });
   }
 
-  document.querySelectorAll("[data-add]").forEach(function (button) {
-    button.addEventListener("click", function () { openAddForm(button.dataset.add); });
-  });
-
-  document.querySelectorAll(".card-list").forEach(function (list) {
+  function createLaneNode(id) {
+    var section = elements.laneTemplate.content.firstElementChild.cloneNode(true);
+    section.dataset.status = id;
+    if (id === "doing" || id === "done") section.classList.add("lane-" + id);
+    var list = section.querySelector(".card-list");
+    list.dataset.list = id;
+    section.querySelector(".add-card-button").addEventListener("click", function () { openAddForm(list); });
+    section.querySelector(".lane-edit-button").addEventListener("click", function () { openLaneEditor(findLane(id)); });
     list.addEventListener("dragover", function (event) {
       if (!draggedId) return;
       event.preventDefault();
@@ -783,6 +923,17 @@
       syncStateFromBoard();
       toast("カードを移動しました");
     });
+    return section;
+  }
+
+  elements.laneAddButton.addEventListener("click", function () { openLaneEditor(null); });
+  elements.laneForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    commitLaneEditor(false);
+  });
+  elements.laneDeleteButton.addEventListener("click", function () { commitLaneEditor(true); });
+  installBackdropDismiss(elements.laneDialog, function () {
+    elements.laneDialog.close();
   });
 
   elements.cardTitleInput.addEventListener("input", clearTitleError);
@@ -799,10 +950,6 @@
       commitCardEditor();
     }
   });
-  document.querySelectorAll("[data-move]").forEach(function (button) {
-    button.addEventListener("click", function () { commitCardEditor(button.dataset.move); });
-  });
-
   elements.trashButton.addEventListener("click", function () {
     renderTrash();
     elements.trashDialog.showModal();
