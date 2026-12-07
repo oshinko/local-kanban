@@ -145,8 +145,12 @@
       <input id="card-title-input" class="title-input" type="text" maxlength="200" autocomplete="off" required>
       <p class="field-error" id="title-error" role="alert" hidden>タイトルを入力してください。</p>
 
-      <label class="field-label" for="card-description-input">説明 <span>任意</span></label>
+      <div class="description-toolbar">
+        <label class="field-label" id="card-description-label" for="card-description-input">説明 <span>任意</span></label>
+        <button class="description-preview-toggle" id="description-preview-toggle" type="button" role="switch" aria-checked="false" aria-controls="card-description-preview"><span aria-hidden="true"></span>プレビュー</button>
+      </div>
       <textarea id="card-description-input" rows="8" maxlength="10000" placeholder="詳しい内容やメモを入力"></textarea>
+      <div class="markdown-preview" id="card-description-preview" role="region" aria-labelledby="card-description-label" tabindex="0" hidden></div>
 
       <fieldset class="move-fieldset">
         <legend>列を移動</legend>

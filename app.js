@@ -3,6 +3,7 @@
 
   var STORAGE_KEY = "local-kanban:data";
   var THEME_KEY = "local-kanban:theme";
+  var DESCRIPTION_VIEW_KEY = "local-kanban:description-view";
   var LEGACY_STORAGE_KEY = "simple-kanban:data";
   var LEGACY_THEME_KEY = "simple-kanban:theme";
   var DATA_VERSION = "0.1";
@@ -27,6 +28,7 @@
   var editingLaneId = null;
   var storageAvailable = false;
   var activeCardId = null;
+  var descriptionPreviewEnabled = false;
   var originalDraft = null;
   var draggedId = null;
   var dragDropped = false;
@@ -69,6 +71,8 @@
     cardCloseButton: document.getElementById("card-close-button"),
     cardTitleInput: document.getElementById("card-title-input"),
     cardDescriptionInput: document.getElementById("card-description-input"),
+    cardDescriptionPreview: document.getElementById("card-description-preview"),
+    descriptionPreviewToggle: document.getElementById("description-preview-toggle"),
     cardInfo: document.getElementById("card-info"),
     cardIdInput: document.getElementById("card-id-input"),
     titleError: document.getElementById("title-error"),
@@ -547,6 +551,7 @@
     originalDraft = { title: card.title, description: card.description };
     elements.cardTitleInput.value = card.title;
     elements.cardDescriptionInput.value = card.description;
+    setDescriptionPreview(descriptionPreviewEnabled);
     elements.cardIdInput.value = card.id;
     elements.cardInfo.open = false;
     clearTitleError();
@@ -607,6 +612,231 @@
     elements.cardDialog.close();
     activeCardId = null;
     originalDraft = null;
+  }
+
+  function setDescriptionPreview(show) {
+    var preview = elements.cardDescriptionPreview;
+    var description = elements.cardDescriptionInput;
+    preview.replaceChildren();
+    if (show) {
+      if (description.value.trim()) renderMarkdown(preview, description.value);
+      else preview.textContent = "説明はありません。";
+    }
+    preview.hidden = !show;
+    description.hidden = show;
+    elements.descriptionPreviewToggle.setAttribute("aria-checked", String(show));
+  }
+
+  var markdownInlineTokens = new RegExp([
+    /\\(?<escaped>[\\\x60*_\[\]()!#<>~+.-])/.source,
+    /<[^<>]*>|\x60{2,}|\*{3,}|_{3,}|~{3,}/.source,
+    /\x60(?<code>[^\x60]+)\x60(?!\x60)/.source,
+    /(?<image>!)?\[(?<label>[^\[\]]*)\]\((?<destination>[^()\s<>]+)\)/.source,
+    /\*\*(?<strong>[^*]+)\*\*(?!\*)|__(?<strongUnderscore>[^_]+)__(?![\w_])/.source,
+    /~~(?<deleted>[^\s~](?:[^~]*[^\s~])?)~~(?!~)/.source,
+    /\*(?<emphasis>[^*]+)\*(?!\*)|_(?<emphasisUnderscore>[^_]+)_(?![\w_])/.source
+  ].join("|"), "g");
+
+  function appendMarkdownInline(parent, text) {
+    var end = 0;
+    for (var match of text.matchAll(markdownInlineTokens)) {
+      parent.append(text.slice(end, match.index));
+      end = match.index + match[0].length;
+      var parts = match.groups;
+      var node;
+      if (parts.destination !== undefined) {
+        var url = markdownUrl(parts.destination, Boolean(parts.image));
+        if (!url) {
+          parent.append(match[0]);
+          continue;
+        }
+        if (parts.image) {
+          parent.append(createMarkdownImage(url, parts.label));
+          continue;
+        }
+        node = document.createElement("a");
+        node.href = url;
+        node.target = "_blank";
+        node.rel = "noopener noreferrer";
+        node.textContent = parts.label || url;
+      } else if (parts.code !== undefined) {
+        node = document.createElement("code");
+        node.textContent = parts.code;
+      } else if (parts.deleted !== undefined) {
+        node = document.createElement("del");
+        node.textContent = parts.deleted;
+      } else if (parts.strong !== undefined || (parts.strongUnderscore !== undefined && !/\w/.test(text.charAt(match.index - 1)))) {
+        node = document.createElement("strong");
+        node.textContent = parts.strong ?? parts.strongUnderscore;
+      } else if (parts.emphasis !== undefined || (parts.emphasisUnderscore !== undefined && !/\w/.test(text.charAt(match.index - 1)))) {
+        node = document.createElement("em");
+        node.textContent = parts.emphasis ?? parts.emphasisUnderscore;
+      } else {
+        parent.append(parts.escaped ?? match[0]);
+        continue;
+      }
+      parent.append(node);
+    }
+    parent.append(text.slice(end));
+  }
+
+  function markdownUrl(destination, image) {
+    if (!/^https?:\/\//i.test(destination)) return null;
+    try {
+      var url = new URL(destination);
+      return image && url.protocol !== "https:" ? null : url.href;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function createMarkdownImage(url, alt) {
+    var container = document.createElement("span");
+    container.className = "markdown-image";
+    var description = document.createElement("span");
+    description.textContent = alt || "画像";
+    var button = document.createElement("button");
+    button.className = "secondary-button";
+    button.type = "button";
+    button.textContent = "画像を表示";
+    if (alt) button.setAttribute("aria-label", "画像を表示: " + alt);
+    var status = document.createElement("span");
+    status.setAttribute("role", "status");
+    container.append(description, button, status);
+    button.addEventListener("click", function () {
+      if (button.getAttribute("aria-disabled") === "true") return;
+      button.setAttribute("aria-disabled", "true");
+      status.textContent = "読み込み中…";
+      var image = document.createElement("img");
+      image.alt = alt;
+      image.referrerPolicy = "no-referrer";
+      image.decoding = "async";
+      image.addEventListener("load", function () {
+        var hadFocus = document.activeElement === button;
+        image.tabIndex = -1;
+        container.replaceChildren(image);
+        if (hadFocus) image.focus({ preventScroll: true });
+      }, { once: true });
+      image.addEventListener("error", function () {
+        status.textContent = "画像を読み込めませんでした。";
+        button.removeAttribute("aria-disabled");
+      }, { once: true });
+      image.src = url;
+    });
+    return container;
+  }
+
+  function markdownIndent(whitespace, column) {
+    for (var character of whitespace) {
+      column += character === "\t" ? 4 - column % 4 : 1;
+    }
+    return column;
+  }
+
+  function appendMarkdownListItem(parent, lists, indent, marker, spacing, text) {
+    while (lists.length && indent < lists[lists.length - 1].indent) lists.pop();
+    var current = lists[lists.length - 1];
+    var tag = /^\d/.test(marker) ? "ol" : "ul";
+    var nested = current && indent >= current.contentIndent;
+    if (!current || nested || current.node.localName !== tag) {
+      if (current && !nested) lists.pop();
+      var enclosing = lists[lists.length - 1];
+      var list = document.createElement(tag);
+      if (tag === "ol") list.start = parseInt(marker, 10);
+      (enclosing ? enclosing.item : parent).append(list);
+      current = { node: list, indent: indent };
+      lists.push(current);
+    }
+
+    var row = document.createElement("li");
+    var task = /^\[([ xX])\](?:[ \t]+|$)/.exec(text);
+    if (task) {
+      row.className = "markdown-task";
+      var checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = task[1] !== " ";
+      checkbox.disabled = true;
+      checkbox.setAttribute("aria-label", "タスクの完了状態");
+      row.append(checkbox, " ");
+      text = text.slice(task[0].length);
+    }
+    appendMarkdownInline(row, text);
+    current.node.append(row);
+    current.item = row;
+    current.contentIndent = markdownIndent(spacing, indent + marker.length);
+  }
+
+  function renderMarkdown(parent, markdown) {
+    var lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+    var quoteMarker = /^ {0,3}>[ \t]?(.*)$/;
+    var paragraph = null;
+    var lists = [];
+
+    for (var index = 0; index < lines.length; index++) {
+      var line = lines[index];
+      if (!line.trim()) {
+        paragraph = null;
+        continue;
+      }
+      var leading = /^[ \t]*/.exec(line)[0];
+      var indent = markdownIndent(leading, 0);
+      var separator = /^ {0,3}(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*$/.test(line);
+      var item = separator ? null : /^([-+*]|\d{1,9}[.)])([ \t]+)(.*)$/.exec(line.slice(leading.length));
+      if (item && (indent < 4 || lists.length)) {
+        appendMarkdownListItem(parent, lists, indent, item[1], item[2], item[3]);
+        paragraph = null;
+        continue;
+      }
+
+      var fence = /^ {0,3}(\x60{3,}|~{3,})/.exec(line);
+      var heading = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(line);
+      var quote = parent.localName !== "blockquote" && quoteMarker.exec(line);
+
+      if (fence) {
+        var body = [];
+        var closing = new RegExp("^ {0,3}" + fence[1][0] + "{" + fence[1].length + ",}[ \\t]*$");
+        while (++index < lines.length && !closing.test(lines[index])) body.push(lines[index]);
+        var pre = document.createElement("pre");
+        var code = document.createElement("code");
+        code.textContent = body.join("\n");
+        pre.append(code);
+        parent.append(pre);
+      } else if (heading) {
+        var title = document.createElement("h" + heading[1].length);
+        appendMarkdownInline(title, heading[2].replace(/[ \t]+#+[ \t]*$/, ""));
+        parent.append(title);
+      } else if (quote) {
+        var quoteLines = [quote[1]];
+        while (index + 1 < lines.length && (quote = quoteMarker.exec(lines[index + 1]))) {
+          quoteLines.push(quote[1]);
+          index++;
+        }
+        var blockquote = document.createElement("blockquote");
+        renderMarkdown(blockquote, quoteLines.join("\n"));
+        parent.append(blockquote);
+      } else if (separator) {
+        parent.append(document.createElement("hr"));
+      } else {
+        while (lists.length && indent < lists[lists.length - 1].contentIndent) lists.pop();
+        if (lists.length) {
+          var current = lists[lists.length - 1].item;
+          current.append(document.createElement("br"));
+          appendMarkdownInline(current, line.slice(leading.length));
+          continue;
+        }
+        if (!paragraph) {
+          paragraph = document.createElement("p");
+          parent.append(paragraph);
+        } else {
+          paragraph.append(document.createElement("br"));
+        }
+        appendMarkdownInline(paragraph, line);
+        continue;
+      }
+
+      paragraph = null;
+      lists.length = 0;
+    }
   }
 
   function moveToTrash(id) {
@@ -1038,6 +1268,13 @@
   installBackdropDismiss(elements.laneDialog, confirmLaneAndClose);
 
   elements.cardTitleInput.addEventListener("input", clearTitleError);
+  elements.descriptionPreviewToggle.addEventListener("click", function () {
+    descriptionPreviewEnabled = !descriptionPreviewEnabled;
+    setDescriptionPreview(descriptionPreviewEnabled);
+    try {
+      window.localStorage.setItem(DESCRIPTION_VIEW_KEY, descriptionPreviewEnabled ? "preview" : "edit");
+    } catch (error) { /* Keep the selected view for this page when storage is unavailable. */ }
+  });
   elements.cardCloseButton.addEventListener("click", function () { commitCardEditor(); });
   elements.cardForm.addEventListener("submit", function (event) { event.preventDefault(); });
   elements.cardDialog.addEventListener("cancel", function (event) {
@@ -1108,6 +1345,9 @@
   });
 
   initializeTheme();
+  try {
+    descriptionPreviewEnabled = window.localStorage.getItem(DESCRIPTION_VIEW_KEY) === "preview";
+  } catch (error) { /* The initial view is edit when storage is unavailable. */ }
   loadState();
   render();
 }());
