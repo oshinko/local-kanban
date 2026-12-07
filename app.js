@@ -1,8 +1,10 @@
 (function () {
   "use strict";
 
-  var STORAGE_KEY = "simple-kanban:data";
-  var THEME_KEY = "simple-kanban:theme";
+  var STORAGE_KEY = "local-kanban:data";
+  var THEME_KEY = "local-kanban:theme";
+  var LEGACY_STORAGE_KEY = "simple-kanban:data";
+  var LEGACY_THEME_KEY = "simple-kanban:theme";
   var DATA_VERSION = "0.1";
   var MAX_LANES = 10;
   var MAX_LANE_NAME_LENGTH = 80;
@@ -117,6 +119,23 @@
     }
   }
 
+  function readStoredValue(key, legacyKey, decode) {
+    var storage = window.localStorage;
+    var saved = storage.getItem(key);
+    if (saved !== null) return decode(saved);
+
+    var legacy = storage.getItem(legacyKey);
+    if (legacy === null) return null;
+    var value = decode(legacy);
+    if (value !== null) {
+      try {
+        storage.setItem(key, legacy);
+        storage.removeItem(legacyKey);
+      } catch (error) { /* Keep the readable value when storage cannot complete the move. */ }
+    }
+    return value;
+  }
+
   function showStorageWarning(message) {
     elements.storageWarning.hidden = false;
     if (message) {
@@ -217,13 +236,12 @@
     storageAvailable = testStorage();
     if (!storageAvailable) {
       showStorageWarning("この画面を閉じる前にエクスポートしてください。");
-      return;
     }
     try {
-      var saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        state = validateData(JSON.parse(saved));
-      }
+      var saved = readStoredValue(STORAGE_KEY, LEGACY_STORAGE_KEY, function (value) {
+        return validateData(JSON.parse(value));
+      });
+      if (saved) state = saved;
     } catch (error) {
       showStorageWarning("保存データを読み込めませんでした。インポートから保管済みのJSONファイルを読み込んでください。");
       storageAvailable = false;
@@ -945,8 +963,9 @@
 
   function getSavedTheme() {
     try {
-      var saved = window.localStorage.getItem(THEME_KEY);
-      return saved === "light" || saved === "dark" ? saved : null;
+      return readStoredValue(THEME_KEY, LEGACY_THEME_KEY, function (saved) {
+        return saved === "light" || saved === "dark" ? saved : null;
+      });
     } catch (error) {
       return null;
     }
