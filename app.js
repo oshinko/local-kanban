@@ -999,7 +999,7 @@
 
   function onDragEnd(event) {
     event.currentTarget.classList.remove("is-dragging");
-    document.querySelectorAll(".card-list").forEach(function (list) { list.classList.remove("is-over"); });
+    document.querySelectorAll(".lane.is-over").forEach(function (lane) { lane.classList.remove("is-over"); });
     if (!dragDropped) render();
     draggedId = null;
   }
@@ -1045,24 +1045,25 @@
 
     touchDrag.ghost.style.left = event.clientX - 24 + "px";
     touchDrag.ghost.style.top = event.clientY - 28 + "px";
-    var target = document.elementFromPoint(event.clientX, event.clientY);
-    var list = target ? target.closest(".card-list") : null;
-    document.querySelectorAll(".card-list").forEach(function (candidate) {
-      candidate.classList.toggle("is-over", candidate === list);
+    var lane = document.elementFromPoint(event.clientX, event.clientY)?.closest(".lane");
+    document.querySelectorAll(".lane").forEach(function (candidate) {
+      candidate.classList.toggle("is-over", candidate === lane);
     });
-    if (!list) return;
-    var before = dragBeforeElement(list, event.clientY);
-    if (before) list.insertBefore(touchDrag.node, before);
-    else list.appendChild(touchDrag.node);
+    if (lane && placeDraggedCard(touchDrag.node, lane.querySelector(".card-list"), event.clientY)) {
+      // Moving the card in the DOM can release the handle's pointer capture.
+      touchDrag.handle.setPointerCapture(event.pointerId);
+    }
   }
 
   function endTouchDrag(event, shouldCommit) {
     if (!touchDrag || touchDrag.pointerId !== event.pointerId) return;
     var wasActive = touchDrag.active;
     var id = touchDrag.id;
+    var lane = wasActive && shouldCommit && document.elementFromPoint(event.clientX, event.clientY)?.closest(".lane");
+    if (lane) placeDraggedCard(touchDrag.node, lane.querySelector(".card-list"), event.clientY);
     if (touchDrag.ghost) touchDrag.ghost.remove();
     touchDrag.node.classList.remove("is-dragging");
-    document.querySelectorAll(".card-list").forEach(function (list) { list.classList.remove("is-over"); });
+    document.querySelectorAll(".lane.is-over").forEach(function (section) { section.classList.remove("is-over"); });
     touchDrag = null;
     if (!wasActive) return;
 
@@ -1070,12 +1071,22 @@
     window.setTimeout(function () {
       if (suppressClickId === id) suppressClickId = null;
     }, 450);
-    if (shouldCommit) {
+    if (lane) {
       syncStateFromBoard();
       toast("カードを移動しました");
     } else {
       render();
     }
+  }
+
+  function placeDraggedCard(card, list, y) {
+    var bounds = list.getBoundingClientRect();
+    var before = null;
+    if (y < bounds.top) before = list.querySelector(".card:not(.is-dragging)");
+    else if (y <= bounds.bottom) before = dragBeforeElement(list, y);
+    if (card.parentElement === list && card.nextElementSibling === before) return false;
+    list.insertBefore(card, before);
+    return true;
   }
 
   function dragBeforeElement(list, y) {
@@ -1224,23 +1235,26 @@
     list.dataset.list = id;
     section.querySelector(".add-card-button").addEventListener("click", function () { openAddForm(list); });
     section.querySelector(".lane-edit-button").addEventListener("click", function () { openLaneEditor(findLane(id)); });
-    list.addEventListener("dragover", function (event) {
+    section.addEventListener("dragover", function (event) {
       if (!draggedId) return;
       event.preventDefault();
-      list.classList.add("is-over");
+      section.classList.add("is-over");
       var dragging = document.querySelector('.card[data-id="' + CSS.escape(draggedId) + '"]');
       if (!dragging) return;
-      var before = dragBeforeElement(list, event.clientY);
-      if (before) list.insertBefore(dragging, before);
-      else list.appendChild(dragging);
+      placeDraggedCard(dragging, list, event.clientY);
     });
-    list.addEventListener("dragleave", function (event) {
-      if (!list.contains(event.relatedTarget)) list.classList.remove("is-over");
+    section.addEventListener("dragleave", function (event) {
+      if (!section.contains(event.relatedTarget)) section.classList.remove("is-over");
     });
-    list.addEventListener("drop", function (event) {
+    section.addEventListener("drop", function (event) {
+      if (!draggedId) return;
+      var dragging = document.querySelector('.card[data-id="' + CSS.escape(draggedId) + '"]');
+      if (!dragging) return;
       event.preventDefault();
+      placeDraggedCard(dragging, list, event.clientY);
       dragDropped = true;
-      list.classList.remove("is-over");
+      draggedId = null;
+      section.classList.remove("is-over");
       syncStateFromBoard();
       toast("カードを移動しました");
     });

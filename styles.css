@@ -364,9 +364,12 @@ summary:focus-visible,
   transition: background-color 140ms ease, box-shadow 140ms ease;
 }
 
-.card-list.is-over {
-  background: var(--accent-soft);
+.lane.is-over {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.lane.is-over .card-list {
+  background: var(--accent-soft);
 }
 
 .card-list:empty::before {
